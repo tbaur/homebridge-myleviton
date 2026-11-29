@@ -3148,15 +3148,6 @@ export class LevitonDecoraSmartPlatform {
     }
     this.log[level](formatDiagnosticLine(report), context)
   }
-
-  /**
-   * Removes all accessories
-   */
-  removeAccessories(): void {
-    this.log.info('Removing all accessories')
-    this.api.unregisterPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, this.accessories)
-    this.accessories.length = 0
-  }
 }
 
 /** Human-readable label for a diagnostics channel (structured JSON keeps `msg`). */

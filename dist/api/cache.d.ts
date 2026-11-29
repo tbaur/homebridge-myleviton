@@ -50,17 +50,9 @@ export declare class ResponseCache<T = unknown> {
      */
     set(key: string, data: T): void;
     /**
-     * Check if key exists and is not expired
-     */
-    has(key: string): boolean;
-    /**
      * Delete a specific key
      */
     delete(key: string): boolean;
-    /**
-     * Clear expired entries
-     */
-    clearExpired(): number;
     /**
      * Clear all cache entries
      */
@@ -84,26 +76,5 @@ export declare class ResponseCache<T = unknown> {
         misses: number;
         hitRatio: number;
     };
-    /**
-     * Reset statistics
-     */
-    resetStats(): void;
-    /**
-     * Get all keys
-     */
-    keys(): string[];
-    /**
-     * Get or set a value using a factory function
-     */
-    getOrSet(key: string, factory: () => Promise<T>): Promise<T>;
 }
-/**
- * Get or create the global cache
- * @deprecated Prefer constructing ResponseCache per API client.
- */
-export declare function getResponseCache(config?: Partial<CacheConfig>): ResponseCache;
-/**
- * Reset the global cache (for testing)
- */
-export declare function resetGlobalCache(): void;
 //# sourceMappingURL=cache.d.ts.map

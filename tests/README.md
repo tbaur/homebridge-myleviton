@@ -92,7 +92,7 @@ npx jest --verbose
 | `rate-limiter.test.ts` | `src/api/rate-limiter.ts` | Token bucket rate limiting |
 | `circuit-breaker.test.ts` | `src/api/circuit-breaker.ts` | Circuit breaker pattern |
 | `cache.test.ts` | `src/api/cache.ts` | Response caching with TTL/LRU |
-| `request-queue.test.ts` | `src/api/request-queue.ts` | Priority queue, deduplication |
+| `request-queue.test.ts` | `src/api/request-queue.ts` | Sharing one in-flight request |
 | `client.test.ts` | `src/api/client.ts` | API client with all integrations |
 | `websocket.test.ts` | `src/api/websocket.ts` | WebSocket connection management |
 

@@ -212,20 +212,6 @@ describe('LevitonWebSocket', () => {
     })
   })
 
-  describe('updateToken (legacy)', () => {
-    it('should update the token id', () => {
-      const ws = new LevitonWebSocket(
-        loginResponse,
-        devices,
-        mockCallback,
-        mockLogger,
-      )
-
-      ws.updateToken('newtoken456')
-      ws.close()
-    })
-  })
-
   describe('connect', () => {
     it('should create WebSocket connection', () => {
       const ws = new LevitonWebSocket(

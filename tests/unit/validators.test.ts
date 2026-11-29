@@ -10,14 +10,11 @@ import {
   validateEmail,
   validatePassword,
   validateDeviceId,
-  validateSerial,
   validateToken,
   validatePowerState,
   validateBrightness,
   clampLevel,
   validateConfig,
-  assertDefined,
-  validateNonEmptyArray,
 } from '../../src/utils/validators'
 import { ValidationError, ConfigurationError } from '../../src/errors'
 
@@ -72,19 +69,6 @@ describe('validateDeviceId', () => {
     expect(() => validateDeviceId(null)).toThrow(ValidationError)
     expect(() => validateDeviceId('device@123')).toThrow(ValidationError)
     expect(() => validateDeviceId('device 123')).toThrow(ValidationError)
-  })
-})
-
-describe('validateSerial', () => {
-  it('should accept valid serials', () => {
-    expect(validateSerial('ABC123')).toBe('ABC123')
-    expect(validateSerial('  abc123  ')).toBe('abc123')
-  })
-
-  it('should reject invalid serials', () => {
-    expect(() => validateSerial('')).toThrow(ValidationError)
-    expect(() => validateSerial(null)).toThrow(ValidationError)
-    expect(() => validateSerial('ABC-123')).toThrow(ValidationError)
   })
 })
 
@@ -316,33 +300,3 @@ describe('validateConfig', () => {
     expect(input.diagnosticsInterval).toBe(5)
   })
 })
-
-describe('assertDefined', () => {
-  it('should return value if defined', () => {
-    expect(assertDefined('value', 'field')).toBe('value')
-    expect(assertDefined(0, 'field')).toBe(0)
-    expect(assertDefined(false, 'field')).toBe(false)
-  })
-
-  it('should throw for null or undefined', () => {
-    expect(() => assertDefined(null, 'field')).toThrow(ValidationError)
-    expect(() => assertDefined(undefined, 'field')).toThrow(ValidationError)
-  })
-})
-
-describe('validateNonEmptyArray', () => {
-  it('should accept non-empty arrays', () => {
-    expect(validateNonEmptyArray([1, 2, 3], 'items')).toEqual([1, 2, 3])
-    expect(validateNonEmptyArray(['a'], 'items')).toEqual(['a'])
-  })
-
-  it('should reject empty arrays', () => {
-    expect(() => validateNonEmptyArray([], 'items')).toThrow(ValidationError)
-  })
-
-  it('should reject non-arrays', () => {
-    expect(() => validateNonEmptyArray('string', 'items')).toThrow(ValidationError)
-    expect(() => validateNonEmptyArray(null, 'items')).toThrow(ValidationError)
-  })
-})
-

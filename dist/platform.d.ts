@@ -540,10 +540,6 @@ export declare class LevitonDecoraSmartPlatform {
      * fields (when structuredLogs is enabled). The report is already redacted.
      */
     private emitDiagnostic;
-    /**
-     * Removes all accessories
-     */
-    removeAccessories(): void;
 }
 /**
  * Homebridge plugin registration

@@ -7,8 +7,6 @@
  * @fileoverview Circuit breaker pattern for API resilience
  */
 
-import { CircuitBreakerError } from '../errors'
-
 /**
  * Circuit breaker states
  */
@@ -243,58 +241,4 @@ export class CircuitBreaker {
     }
   }
 
-  /**
-   * Execute a function with circuit breaker protection
-   */
-  async execute<T>(fn: () => Promise<T>): Promise<T> {
-    if (!this.canRequest()) {
-      const status = this.getStatus()
-      throw new CircuitBreakerError(status.remainingResetTime ?? this.resetTimeout)
-    }
-
-    if (this._state === CircuitState.HALF_OPEN) {
-      this.trackHalfOpenRequest()
-    }
-
-    try {
-      const result = await fn()
-      this.recordSuccess()
-      return result
-    } catch (error) {
-      this.recordFailure()
-      throw error
-    }
-  }
-
-  /**
-   * Create a wrapped version of a function with circuit breaker protection
-   */
-  wrap<T extends unknown[], R>(fn: (...args: T) => Promise<R>): (...args: T) => Promise<R> {
-    return (...args: T) => this.execute(() => fn(...args))
-  }
 }
-
-/**
- * Global circuit breaker instance (test helper).
- * @deprecated Prefer per-client CircuitBreaker instances.
- */
-let globalCircuitBreaker: CircuitBreaker | null = null
-
-/**
- * Get or create the global circuit breaker
- * @deprecated Prefer constructing CircuitBreaker per API client.
- */
-export function getCircuitBreaker(config?: Partial<CircuitBreakerConfig>): CircuitBreaker {
-  if (!globalCircuitBreaker) {
-    globalCircuitBreaker = new CircuitBreaker(config)
-  }
-  return globalCircuitBreaker
-}
-
-/**
- * Reset the global circuit breaker (for testing)
- */
-export function resetGlobalCircuitBreaker(): void {
-  globalCircuitBreaker = null
-}
-

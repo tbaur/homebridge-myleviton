@@ -9,8 +9,6 @@
  */
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.ResponseCache = exports.DEFAULT_CACHE_CONFIG = void 0;
-exports.getResponseCache = getResponseCache;
-exports.resetGlobalCache = resetGlobalCache;
 /**
  * Default cache configuration
  */
@@ -93,37 +91,10 @@ class ResponseCache {
         });
     }
     /**
-     * Check if key exists and is not expired
-     */
-    has(key) {
-        const entry = this.cache.get(key);
-        if (!entry) {
-            return false;
-        }
-        if (this.isExpired(entry)) {
-            this.cache.delete(key);
-            return false;
-        }
-        return true;
-    }
-    /**
      * Delete a specific key
      */
     delete(key) {
         return this.cache.delete(key);
-    }
-    /**
-     * Clear expired entries
-     */
-    clearExpired() {
-        let cleared = 0;
-        for (const [key, entry] of this.cache.entries()) {
-            if (this.isExpired(entry)) {
-                this.cache.delete(key);
-                cleared++;
-            }
-        }
-        return cleared;
     }
     /**
      * Clear all cache entries
@@ -157,52 +128,6 @@ class ResponseCache {
             hitRatio: this.hitRatio,
         };
     }
-    /**
-     * Reset statistics
-     */
-    resetStats() {
-        this.hits = 0;
-        this.misses = 0;
-    }
-    /**
-     * Get all keys
-     */
-    keys() {
-        return Array.from(this.cache.keys());
-    }
-    /**
-     * Get or set a value using a factory function
-     */
-    async getOrSet(key, factory) {
-        const cached = this.get(key);
-        if (cached !== null) {
-            return cached;
-        }
-        const data = await factory();
-        this.set(key, data);
-        return data;
-    }
 }
 exports.ResponseCache = ResponseCache;
-/**
- * Global response cache instance (test helper).
- * @deprecated Prefer per-client ResponseCache instances.
- */
-let globalCache = null;
-/**
- * Get or create the global cache
- * @deprecated Prefer constructing ResponseCache per API client.
- */
-function getResponseCache(config) {
-    if (!globalCache) {
-        globalCache = new ResponseCache(config);
-    }
-    return globalCache;
-}
-/**
- * Reset the global cache (for testing)
- */
-function resetGlobalCache() {
-    globalCache = null;
-}
 //# sourceMappingURL=cache.js.map

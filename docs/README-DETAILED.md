@@ -530,7 +530,7 @@ Coverage threshold: 80% (statements, branches, functions, lines)
 
 ## API Reference
 
-### MyLevitonDecoraSmartPlatform
+### LevitonDecoraSmartPlatform
 
 Main platform class registered with Homebridge.
 
@@ -539,11 +539,10 @@ Main platform class registered with Homebridge.
 - `config` — Platform config from config.json
 - `api` — Homebridge API
 
-**Key Methods:**
-- `_validateConfig()` — Validates required config fields
-- `_discoverDevices()` — Fetches and creates accessories
-- `_addAccessory(device)` — Creates HomeKit accessory for device
-- `removeAccessories()` — Unregisters all accessories
+**Key methods** (internal, listed to help you find your way in the code):
+- `validateConfig()` — Validates required config fields
+- `discoverDevices()` — Fetches the device list from every residence
+- `addAccessory(device)` — Creates HomeKit accessory for device
 
 ### Leviton API Client
 

@@ -115,37 +115,10 @@ export class ResponseCache<T = unknown> {
   }
 
   /**
-   * Check if key exists and is not expired
-   */
-  has(key: string): boolean {
-    const entry = this.cache.get(key)
-    if (!entry) {return false}
-    if (this.isExpired(entry)) {
-      this.cache.delete(key)
-      return false
-    }
-    return true
-  }
-
-  /**
    * Delete a specific key
    */
   delete(key: string): boolean {
     return this.cache.delete(key)
-  }
-
-  /**
-   * Clear expired entries
-   */
-  clearExpired(): number {
-    let cleared = 0
-    for (const [key, entry] of this.cache.entries()) {
-      if (this.isExpired(entry)) {
-        this.cache.delete(key)
-        cleared++
-      }
-    }
-    return cleared
   }
 
   /**
@@ -191,57 +164,4 @@ export class ResponseCache<T = unknown> {
     }
   }
 
-  /**
-   * Reset statistics
-   */
-  resetStats(): void {
-    this.hits = 0
-    this.misses = 0
-  }
-
-  /**
-   * Get all keys
-   */
-  keys(): string[] {
-    return Array.from(this.cache.keys())
-  }
-
-  /**
-   * Get or set a value using a factory function
-   */
-  async getOrSet(key: string, factory: () => Promise<T>): Promise<T> {
-    const cached = this.get(key)
-    if (cached !== null) {
-      return cached
-    }
-
-    const data = await factory()
-    this.set(key, data)
-    return data
-  }
 }
-
-/**
- * Global response cache instance (test helper).
- * @deprecated Prefer per-client ResponseCache instances.
- */
-let globalCache: ResponseCache | null = null
-
-/**
- * Get or create the global cache
- * @deprecated Prefer constructing ResponseCache per API client.
- */
-export function getResponseCache(config?: Partial<CacheConfig>): ResponseCache {
-  if (!globalCache) {
-    globalCache = new ResponseCache(config)
-  }
-  return globalCache
-}
-
-/**
- * Reset the global cache (for testing)
- */
-export function resetGlobalCache(): void {
-  globalCache = null
-}
-

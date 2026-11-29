@@ -9,7 +9,6 @@
  */
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.StructuredLogger = exports.LeveledLogger = exports.DEFAULT_STRUCTURED_LOGGER_CONFIG = exports.DEFAULT_LOG_LEVEL = exports.LOG_LEVELS = void 0;
-exports.createLogger = createLogger;
 exports.createStructuredLogger = createStructuredLogger;
 const sanitizers_1 = require("./sanitizers");
 /**
@@ -25,8 +24,6 @@ exports.DEFAULT_LOG_LEVEL = 'info';
  */
 exports.DEFAULT_STRUCTURED_LOGGER_CONFIG = {
     structured: false,
-    includeCorrelationId: true,
-    includeTimestamp: true,
     level: exports.DEFAULT_LOG_LEVEL,
 };
 /**
@@ -90,35 +87,15 @@ class LeveledLogger {
 }
 exports.LeveledLogger = LeveledLogger;
 /**
- * Structured logger with correlation ID support
+ * Leveled logger that writes plain lines, or JSON lines when `structured` is on
  */
 class StructuredLogger {
     log;
     config;
-    correlationId = null;
     constructor(log, config = {}) {
         const mergedConfig = { ...exports.DEFAULT_STRUCTURED_LOGGER_CONFIG, ...config };
         this.log = log instanceof LeveledLogger ? log : new LeveledLogger(log, mergedConfig.level);
         this.config = mergedConfig;
-    }
-    /**
-     * Set correlation ID for request tracing
-     */
-    setCorrelationId(id) {
-        this.correlationId = id;
-    }
-    /**
-     * Generate a new correlation ID
-     */
-    generateCorrelationId() {
-        this.correlationId = `${Date.now()}-${Math.random().toString(36).slice(2, 11)}`;
-        return this.correlationId;
-    }
-    /**
-     * Clear correlation ID
-     */
-    clearCorrelationId() {
-        this.correlationId = null;
     }
     /**
      * Format a log entry
@@ -132,9 +109,6 @@ class StructuredLogger {
                 ...(typeof message === 'object' ? (0, sanitizers_1.sanitizeObject)(message) : {}),
                 ...(context ? (0, sanitizers_1.sanitizeObject)(context) : {}),
             };
-            if (this.config.includeCorrelationId && this.correlationId) {
-                entry.correlationId = this.correlationId;
-            }
             return JSON.stringify(entry);
         }
         // Plain-text Homebridge logs: message only. Context is for structured mode.
@@ -174,36 +148,8 @@ class StructuredLogger {
     error(message, context) {
         this.log.error(this.format('error', message, context));
     }
-    /**
-     * Log an error with stack trace
-     */
-    logError(message, error, context) {
-        const errorInfo = {
-            code: error instanceof Error ? error.name : 'UNKNOWN',
-            message: (0, sanitizers_1.sanitizeError)(error),
-        };
-        this.error(message, { ...context, error: errorInfo });
-    }
-    /**
-     * Create a child logger with additional context
-     */
-    child(context) {
-        // Create a new logger that includes the context in every message
-        const childLogger = new StructuredLogger(this.log, this.config);
-        const originalFormat = childLogger.format.bind(childLogger);
-        childLogger['format'] = (level, message, ctx) => {
-            return originalFormat(level, message, { ...context, ...ctx });
-        };
-        return childLogger;
-    }
 }
 exports.StructuredLogger = StructuredLogger;
-/**
- * Create a leveled logger from Homebridge logger
- */
-function createLogger(log, level = exports.DEFAULT_LOG_LEVEL) {
-    return new LeveledLogger(log, level);
-}
 /**
  * Create a structured logger
  */

@@ -9,9 +9,6 @@
  */
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.CircuitBreaker = exports.DEFAULT_CIRCUIT_BREAKER_CONFIG = exports.CircuitState = void 0;
-exports.getCircuitBreaker = getCircuitBreaker;
-exports.resetGlobalCircuitBreaker = resetGlobalCircuitBreaker;
-const errors_1 = require("../errors");
 /**
  * Circuit breaker states
  */
@@ -195,54 +192,6 @@ class CircuitBreaker {
             remainingResetTime,
         };
     }
-    /**
-     * Execute a function with circuit breaker protection
-     */
-    async execute(fn) {
-        if (!this.canRequest()) {
-            const status = this.getStatus();
-            throw new errors_1.CircuitBreakerError(status.remainingResetTime ?? this.resetTimeout);
-        }
-        if (this._state === CircuitState.HALF_OPEN) {
-            this.trackHalfOpenRequest();
-        }
-        try {
-            const result = await fn();
-            this.recordSuccess();
-            return result;
-        }
-        catch (error) {
-            this.recordFailure();
-            throw error;
-        }
-    }
-    /**
-     * Create a wrapped version of a function with circuit breaker protection
-     */
-    wrap(fn) {
-        return (...args) => this.execute(() => fn(...args));
-    }
 }
 exports.CircuitBreaker = CircuitBreaker;
-/**
- * Global circuit breaker instance (test helper).
- * @deprecated Prefer per-client CircuitBreaker instances.
- */
-let globalCircuitBreaker = null;
-/**
- * Get or create the global circuit breaker
- * @deprecated Prefer constructing CircuitBreaker per API client.
- */
-function getCircuitBreaker(config) {
-    if (!globalCircuitBreaker) {
-        globalCircuitBreaker = new CircuitBreaker(config);
-    }
-    return globalCircuitBreaker;
-}
-/**
- * Reset the global circuit breaker (for testing)
- */
-function resetGlobalCircuitBreaker() {
-    globalCircuitBreaker = null;
-}
 //# sourceMappingURL=circuit-breaker.js.map

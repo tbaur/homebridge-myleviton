@@ -45,8 +45,6 @@ This document is a **point-in-time assessment** after a distinguished/principal-
 | **Test Coverage** | ✅ | Coverage threshold enforced by `npm test`; coverage **includes `platform.ts`** |
 | **Model Registry** | ✅ | Single source of truth in `src/platform/device-models.ts` |
 | **Code Organization** | ⚠️ | `platform.ts` remains the largest module; further module extraction planned |
-| **Global Singletons** | ⚠️ | Deprecated test helpers (`getApiClient`, etc.); production uses per-instance clients |
-| **RequestQueue** | ⚠️ | Implemented and tested; production client uses deduplication instead |
 
 ---
 

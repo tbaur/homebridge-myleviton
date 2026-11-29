@@ -5,12 +5,10 @@
  * See LICENSE file for full license text
  */
 
-import { RateLimiter, getRateLimiter, resetGlobalRateLimiter } from '../../src/api/rate-limiter'
-import { RateLimitError } from '../../src/errors'
+import { RateLimiter } from '../../src/api/rate-limiter'
 
 describe('RateLimiter', () => {
   beforeEach(() => {
-    resetGlobalRateLimiter()
     jest.useFakeTimers()
   })
 
@@ -28,108 +26,41 @@ describe('RateLimiter', () => {
       expect(limiter.currentCount).toBe(3)
     })
 
-    it('should block requests over limit', () => {
+    it('refuses a request over the limit and does not count it', () => {
       const limiter = new RateLimiter({ maxRequests: 2, windowMs: 1000 })
-      
-      limiter.tryAcquire()
-      limiter.tryAcquire()
-      
+
+      expect(limiter.tryAcquire()).toBe(true)
+      expect(limiter.tryAcquire()).toBe(true)
+
       expect(limiter.tryAcquire()).toBe(false)
-      expect(limiter.canAcquire()).toBe(false)
+      expect(limiter.currentCount).toBe(2)
+      expect(limiter.remaining).toBe(0)
     })
 
-    it('should release requests after window expires', () => {
+    it('allows requests again once the window has passed', () => {
       const limiter = new RateLimiter({ maxRequests: 2, windowMs: 1000 })
-      
       limiter.tryAcquire()
       limiter.tryAcquire()
-      expect(limiter.canAcquire()).toBe(false)
-      
-      // Advance past window
-      jest.advanceTimersByTime(1100)
-      
-      expect(limiter.canAcquire()).toBe(true)
+      expect(limiter.tryAcquire()).toBe(false)
+
+      jest.advanceTimersByTime(1000)
+
+      expect(limiter.remaining).toBe(2)
       expect(limiter.tryAcquire()).toBe(true)
     })
-  })
 
-  describe('acquire', () => {
-    it('should throw RateLimitError when over limit', () => {
-      const limiter = new RateLimiter({ maxRequests: 1, windowMs: 1000 })
-      
-      limiter.acquire()
-      
-      expect(() => limiter.acquire()).toThrow(RateLimitError)
-    })
-
-    it('should include retryAfter in error', () => {
-      const limiter = new RateLimiter({ maxRequests: 1, windowMs: 1000 })
-      
-      limiter.acquire()
-      
-      try {
-        limiter.acquire()
-        fail('Should have thrown')
-      } catch (e) {
-        expect(e).toBeInstanceOf(RateLimitError)
-        expect((e as RateLimitError).retryAfter).toBeGreaterThan(0)
-      }
-    })
-  })
-
-  describe('acquireAsync', () => {
-    it('should wait when over limit', async () => {
-      const limiter = new RateLimiter({ 
-        maxRequests: 1, 
-        windowMs: 100,
-        waitOnLimit: true,
-        maxWaitMs: 500,
-      })
-      
+    it('frees each request on its own as the window slides', () => {
+      const limiter = new RateLimiter({ maxRequests: 2, windowMs: 1000 })
       limiter.tryAcquire()
-      
-      const promise = limiter.acquireAsync()
-      
-      // Advance time to allow request to proceed
-      jest.advanceTimersByTime(150)
-      
-      await expect(promise).resolves.toBeUndefined()
-    })
-
-    it('should throw after maxWaitMs', async () => {
-      jest.useRealTimers() // Need real timers for this test
-      
-      const limiter = new RateLimiter({ 
-        maxRequests: 1, 
-        windowMs: 5000,
-        waitOnLimit: true,
-        maxWaitMs: 100,
-      })
-      
+      jest.advanceTimersByTime(600)
       limiter.tryAcquire()
-      
-      await expect(limiter.acquireAsync()).rejects.toThrow(RateLimitError)
-    })
-  })
 
-  describe('execute', () => {
-    it('should execute function when under limit', async () => {
-      const limiter = new RateLimiter({ maxRequests: 5, windowMs: 1000 })
-      const fn = jest.fn().mockResolvedValue('result')
-      
-      const result = await limiter.execute(fn)
-      
-      expect(result).toBe('result')
-      expect(fn).toHaveBeenCalled()
-    })
+      // The first request leaves the window; the second is still in it.
+      jest.advanceTimersByTime(400)
 
-    it('should throw when over limit', async () => {
-      const limiter = new RateLimiter({ maxRequests: 1, windowMs: 1000 })
-      const fn = jest.fn().mockResolvedValue('result')
-      
-      await limiter.execute(fn)
-      
-      await expect(limiter.execute(fn)).rejects.toThrow(RateLimitError)
+      expect(limiter.currentCount).toBe(1)
+      expect(limiter.tryAcquire()).toBe(true)
+      expect(limiter.tryAcquire()).toBe(false)
     })
   })
 
@@ -147,14 +78,15 @@ describe('RateLimiter', () => {
       expect(limiter.remaining).toBe(0)
     })
 
-    it('should calculate reset time', () => {
+    it('reports the time until the oldest request leaves the window', () => {
       const limiter = new RateLimiter({ maxRequests: 2, windowMs: 1000 })
-      
+      expect(limiter.resetTime).toBe(0)
+
       limiter.tryAcquire()
-      
-      // Reset time should be close to windowMs
-      expect(limiter.resetTime).toBeGreaterThan(0)
-      expect(limiter.resetTime).toBeLessThanOrEqual(1000)
+      expect(limiter.resetTime).toBe(1000)
+
+      jest.advanceTimersByTime(400)
+      expect(limiter.resetTime).toBe(600)
     })
   })
 
@@ -191,22 +123,4 @@ describe('RateLimiter', () => {
       })
     })
   })
-
-  describe('global rate limiter', () => {
-    it('should return same instance', () => {
-      const limiter1 = getRateLimiter()
-      const limiter2 = getRateLimiter()
-      
-      expect(limiter1).toBe(limiter2)
-    })
-
-    it('should reset properly', () => {
-      const limiter1 = getRateLimiter()
-      resetGlobalRateLimiter()
-      const limiter2 = getRateLimiter()
-      
-      expect(limiter1).not.toBe(limiter2)
-    })
-  })
 })
-

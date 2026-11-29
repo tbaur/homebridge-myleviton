@@ -114,22 +114,5 @@ export declare class CircuitBreaker {
      * Get current circuit breaker status
      */
     getStatus(): CircuitBreakerStatus;
-    /**
-     * Execute a function with circuit breaker protection
-     */
-    execute<T>(fn: () => Promise<T>): Promise<T>;
-    /**
-     * Create a wrapped version of a function with circuit breaker protection
-     */
-    wrap<T extends unknown[], R>(fn: (...args: T) => Promise<R>): (...args: T) => Promise<R>;
 }
-/**
- * Get or create the global circuit breaker
- * @deprecated Prefer constructing CircuitBreaker per API client.
- */
-export declare function getCircuitBreaker(config?: Partial<CircuitBreakerConfig>): CircuitBreaker;
-/**
- * Reset the global circuit breaker (for testing)
- */
-export declare function resetGlobalCircuitBreaker(): void;
 //# sourceMappingURL=circuit-breaker.d.ts.map

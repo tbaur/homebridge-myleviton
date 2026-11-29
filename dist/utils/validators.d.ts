@@ -21,10 +21,6 @@ export declare function validatePassword(password: unknown): string;
  */
 export declare function validateDeviceId(id: unknown): string;
 /**
- * Validate device serial
- */
-export declare function validateSerial(serial: unknown): string;
-/**
  * Validate authentication token
  */
 export declare function validateToken(token: unknown): string;
@@ -72,12 +68,4 @@ export declare function parseTimestamp(value: unknown): number | undefined;
  * Validate plugin configuration
  */
 export declare function validateConfig(config: unknown): LevitonConfig;
-/**
- * Validate that a value is defined (not null or undefined)
- */
-export declare function assertDefined<T>(value: T | null | undefined, name: string): T;
-/**
- * Validate that a value is a non-empty array
- */
-export declare function validateNonEmptyArray<T>(arr: unknown, name: string): T[];
 //# sourceMappingURL=validators.d.ts.map

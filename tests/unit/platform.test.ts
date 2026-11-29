@@ -232,13 +232,11 @@ const setupMocks = () => {
     }),
   }
   LevitonApiClient.mockImplementation(() => mockClient)
-  
-  
+
   const { createWebSocket } = require('../../src/api/websocket')
   createWebSocket.mockReturnValue({
     close: jest.fn(),
     pause: jest.fn(),
-    updateToken: jest.fn(),
     updateLoginResponse: jest.fn(),
     forceReconnect: jest.fn(),
     connect: jest.fn(),

@@ -74,44 +74,6 @@ export type LogLevel = 'debug' | 'info' | 'warn' | 'error'
 export type PowerState = 'ON' | 'OFF'
 
 /**
- * Device model identifiers.
- * Canonical model lists live in `src/platform/device-models.ts`.
- */
-export enum DeviceModel {
-  // Fan Controllers
-  FAN = 'DW4SF',
-  FAN_GEN2 = 'D24SF',  // 2nd Gen Fan Speed Controller
-  
-  // Dimmers
-  DIMMER_VOICE = 'DWVAA',
-  DIMMER_1000W = 'DW1KD',
-  DIMMER_600W = 'DW6HD',
-  DIMMER_600W_GEN2 = 'D26HD',
-  DIMMER_PLUGIN_GEN2 = 'D23LP',
-  DIMMER_PLUGIN = 'DW3HL',
-  DIMMER_ELV = 'D2ELV',  // ELV/LED Phase Selectable Dimmer
-  DIMMER_0_10V = 'D2710',  // 0-10V Dimmer Switch
-  DIMMER_600W_GEN3 = 'DN6HD',  // 2nd Gen 600W Dimmer
-  
-  // Motion Sensor Dimmers
-  DIMMER_MOTION = 'D2MSD',
-  
-  // Outlets
-  OUTLET_TAMPER = 'DW15R',
-  OUTLET_PLUGIN_HP = 'DW15A',
-  OUTLET_PLUGIN = 'DW15P',
-  OUTLET_PLUGIN_SWITCH = 'D215P',
-  OUTLET_OUTDOOR = 'D215O',
-
-  // Switches
-  SWITCH_15A = 'DW15S',
-  SWITCH_15A_GEN2 = 'D215S',
-
-  // Button controllers (stateless — not exposed in HomeKit)
-  CONTROLLER = 'DW4BC',
-}
-
-/**
  * Device types for HomeKit service mapping
  */
 export type DeviceType = 'fan' | 'dimmer' | 'motionDimmer' | 'outlet' | 'switch'
@@ -233,39 +195,12 @@ export interface RetryPolicy {
   baseDelay: number
   maxDelay: number
   backoffMultiplier: number
-  retryableErrors: string[]
   onRetry?: (attempt: number, error: Error) => void
   /**
-   * Optional custom predicate deciding whether an error is retryable. When
-   * provided it fully replaces the default `isRetryableError`/`retryableErrors`
-   * logic, giving callers precise control (e.g. retry only transient network
-   * and 5xx errors, never auth or rate-limit errors).
+   * Decides whether an error is retried. Without it, only network failures and
+   * timeouts are.
    */
   shouldRetry?: (error: unknown) => boolean
-}
-
-/**
- * Request queue item
- */
-export interface QueuedRequest<T = unknown> {
-  id: string
-  priority: 'high' | 'normal' | 'low'
-  execute: () => Promise<T>
-  timestamp: number
-  resolve: (value: T) => void
-  reject: (error: Error) => void
-}
-
-/**
- * Metrics data
- */
-export interface Metrics {
-  apiRequestsTotal: number
-  apiRequestErrors: number
-  cacheHits: number
-  cacheMisses: number
-  websocketReconnects: number
-  circuitBreakerTrips: number
 }
 
 /**
@@ -349,7 +284,6 @@ export interface DiagnosticsSnapshot {
 export interface LogEntry {
   timestamp: string
   level: LogLevel
-  correlationId?: string
   deviceId?: string
   operation?: string
   duration?: number
@@ -389,13 +323,3 @@ export interface DeviceWriteOptions {
   signal?: AbortSignal
   canRetry?: () => boolean
 }
-
-/**
- * Accessory context stored in Homebridge
- */
-export interface AccessoryContext {
-  device: DeviceInfo
-  /** When true, accessory is the optional cloud-connectivity sensor. */
-  connectivity?: boolean
-}
-
