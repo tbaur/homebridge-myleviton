@@ -1837,6 +1837,9 @@ describe('Characteristic handlers for all device types', () => {
         const platform = new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
         const accessory = mockAccessory(device)
         platform.configureAccessory(accessory)
+        // One mock characteristic stands in for every service; forget the
+        // handlers configureAccessory attached so only discovery's are counted.
+        accessory.getService().getCharacteristic().on.mockClear()
         
         await mockAPI.emit('didFinishLaunching')
         
@@ -2183,12 +2186,14 @@ describe('Latency logging', () => {
     const platform = new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
     const accessory = mockAccessory(device)
     platform.configureAccessory(accessory)
+    // The shared mock characteristic also saw configureAccessory's handlers; count only discovery's.
+    accessory.getService().getCharacteristic().on.mockClear()
     
     await mockAPI.emit('didFinishLaunching')
     
     const onChar = accessory.getService().getCharacteristic()
     const setHandlers = onChar.on.mock.calls.filter((call: [string, unknown]) => call[0] === 'set')
-    
+
     expect(setHandlers).toHaveLength(2)
     const brightnessHandler = setHandlers[1][1] as (value: number, callback: () => void) => Promise<void>
 
@@ -2600,6 +2605,28 @@ describe('Write budget, failed-write re-read, and reconnect resync', () => {
     await jest.advanceTimersByTimeAsync(WRITE_COALESCE_MS)
     await pending
   }
+
+  describe('a write replaced by a newer one', () => {
+    interface RunningWrite { replaced: Array<(err?: Error) => void>; replacedBy?: RunningWrite; outcome?: { error?: Error } }
+    const passOutcomeOn = (from: RunningWrite, settles: Array<(err?: Error) => void>): void =>
+      (internals as unknown as { passOutcomeOn: (f: RunningWrite, s: Array<(err?: Error) => void>) => void }).passOutcomeOn(from, settles)
+
+    it('fails, rather than succeeds, when the newer write already succeeded', () => {
+      const answer = jest.fn()
+      passOutcomeOn({ replaced: [], replacedBy: { replaced: [], outcome: {} } }, [answer])
+
+      expect(answer).toHaveBeenCalledWith(expect.any(Error))
+    })
+
+    it('waits for, and then gets, the outcome of the newest write in a chain', () => {
+      const answer = jest.fn()
+      const newest: RunningWrite = { replaced: [] }
+      passOutcomeOn({ replaced: [], replacedBy: { replaced: [], replacedBy: newest } }, [answer])
+
+      expect(answer).not.toHaveBeenCalled()
+      expect(newest.replaced).toEqual([answer])
+    })
+  })
 
   describe('one request per HomeKit action', () => {
     it('sends On and Brightness from the same action as one request', async () => {

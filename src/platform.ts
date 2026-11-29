@@ -147,8 +147,12 @@ const WRITE_FAILURE_RECHECK_MS = 3_000
 // switch can apply the second one after a later paddle press and turn the
 // light back on. Writes to one device inside this window go as one request.
 const WRITE_COALESCE_MS = 50
+/** Start of the error a HomeKit write gets before the plugin has a session. */
+const NOT_SIGNED_IN_MESSAGE = 'not signed in to My Leviton yet'
+
 /** Abort reason when a newer HomeKit command replaces an in-flight write. */
 const WRITE_SUPERSEDED_MESSAGE = 'Write superseded by a newer HomeKit command'
+const REPLACED_WRITE_TIMEOUT_MESSAGE = 'A newer HomeKit command for this device did not finish in time'
 
 // Removing an accessory also removes it from its room, scenes and automations
 // in Home, so a device must be missing from complete discoveries at least this
@@ -194,6 +198,14 @@ function normalizeSerial(serial: unknown): string {
   return String(serial ?? '').trim().toUpperCase()
 }
 
+/** The strings in a config list, in upper case; anything else in it, or a value that is not a list, is skipped. */
+function upperCaseStrings(value: unknown): string[] {
+  if (!Array.isArray(value)) {
+    return []
+  }
+  return value.filter((item): item is string => typeof item === 'string').map(item => item.toUpperCase())
+}
+
 type HAP = HAPModule
 type Service = HAPService
 
@@ -207,6 +219,16 @@ interface PendingDeviceWrite {
   /** Returned to each set handler; settles once the request finishes */
   settled: Promise<void>
   settle: () => void
+}
+
+/** A device write that has started, so the writes it replaced can get its outcome. */
+interface RunningDeviceWrite {
+  /** Answers for the earlier writes that this one replaced. */
+  replaced: Array<(err?: Error) => void>
+  /** The newer write that replaced this one. */
+  replacedBy?: RunningDeviceWrite
+  /** Set once this write has its outcome. */
+  outcome?: { error?: Error }
 }
 
 let hap: HAP
@@ -225,6 +247,16 @@ export class LevitonDecoraSmartPlatform {
   
   // Token management
   private currentLoginResponse: LoginResponse | null = null
+  // HomeKit writes that arrived before the first sign-in and are waiting for
+  // it, inside their write budget. A finished sign-in attempt answers them all.
+  private readonly signInWaiters = new Set<{ resolve: () => void; reject: (error: Error) => void }>()
+  private signInAttempts = 0
+  // False until the first sign-in starts. Before then a write waits: startup
+  // is about to sign in.
+  private hasStartedSigningIn = false
+  // Set when startup stopped for good without a session (rejected credentials
+  // or invalid config), so a write fails at once instead of waiting.
+  private signInStoppedReason: string | null = null
   private tokenExpiresAt: number | null = null
   private tokenRefreshPromise: Promise<LoginResponse> | null = null
   private lastRefreshFailureAt: number | null = null
@@ -267,6 +299,8 @@ export class LevitonDecoraSmartPlatform {
   // AbortController for the in-flight write per device, so a newer command can
   // cancel it instead of waiting for the budget.
   private activeWriteAbort: Map<string, AbortController> = new Map()
+  // The latest started write per device id, until it finishes
+  private runningWrites: Map<string, RunningDeviceWrite> = new Map()
 
   // Pending re-reads after failed writes, keyed by device id
   private writeRecheckTimers: Map<string, ReturnType<typeof setTimeout>> = new Map()
@@ -342,6 +376,7 @@ export class LevitonDecoraSmartPlatform {
 
     // Validate configuration
     if (!this.validateConfig()) {
+      this.signInStoppedReason = 'the plugin configuration is invalid; see the Homebridge log'
       return
     }
 
@@ -414,6 +449,10 @@ export class LevitonDecoraSmartPlatform {
           this.signals?.recordSignInResult(true)
         }
         this.log.error(`Initialization failed and will not be retried automatically: ${sanitizeError(error)}`)
+        if (!this.currentLoginResponse) {
+          this.signInStoppedReason = 'sign-in to My Leviton failed and is not retried until Homebridge restarts'
+          this.answerSignInWaiters(new Error(this.signInStoppedReason))
+        }
         return
       }
 
@@ -473,11 +512,10 @@ export class LevitonDecoraSmartPlatform {
       // This is defensive - duplicates can occur due to race conditions in older versions
       this.deduplicateAccessories()
 
-      const { devices, loginResponse, residenceId, isComplete, incompleteReasons } = await this.discoverDevices()
+      const { devices, residenceId, isComplete, incompleteReasons } = await this.discoverDevices()
       this.unconfirmedDeviceIds.clear()
       this.unpolledDeviceIds.clear()
       
-      this.setLoginResponse(loginResponse)
       this.residenceId = residenceId
 
       // Discovery succeeded — we just reached the cloud. Set up the optional
@@ -588,7 +626,6 @@ export class LevitonDecoraSmartPlatform {
    */
   private async discoverDevices(): Promise<{
     devices: DeviceInfo[]
-    loginResponse: LoginResponse
     residenceId: string
     /** False when any account, residence list or device list was missing, malformed or empty. */
     isComplete: boolean
@@ -600,6 +637,9 @@ export class LevitonDecoraSmartPlatform {
     // Login
     this.log.info('Connecting to My Leviton...')
     const loginResponse = await this.signIn(debugLog)
+    // Usable from here on: writes to cached accessories can go through even if
+    // the rest of discovery fails and is retried.
+    this.setLoginResponse(loginResponse)
     const token = loginResponse.id
     const personId = loginResponse.userId
     
@@ -767,7 +807,7 @@ export class LevitonDecoraSmartPlatform {
       this.log.warn(`WebSocket unavailable: ${sanitizeError(err)}`)
     }
 
-    return { devices, loginResponse, residenceId, isComplete: incomplete.length === 0, incompleteReasons: incomplete }
+    return { devices, residenceId, isComplete: incomplete.length === 0, incompleteReasons: incomplete }
   }
 
   /**
@@ -1196,6 +1236,56 @@ export class LevitonDecoraSmartPlatform {
     }
     this.log.debug(`Configuring cached accessory: ${accessory.displayName}`)
     this.accessories.push(accessory)
+    // Homebridge publishes cached accessories before startup finishes. Without
+    // a handler, HAP would accept a HomeKit write and send it nowhere.
+    // Homebridge does not catch errors from configureAccessory, and one would
+    // stop it from starting, so a cached accessory that cannot be read is logged.
+    try {
+      this.attachCachedWriteHandlers(accessory)
+    } catch (err) {
+      this.log.warn(
+        `Could not prepare ${accessory.displayName} for HomeKit changes before startup finishes; changes made before then are not sent: ${sanitizeError(err)}`,
+      )
+    }
+  }
+
+  /**
+   * Attaches the On and level handlers to a cached accessory's existing
+   * services, so a HomeKit write before discovery reaches Leviton (or fails
+   * visibly). setupService replaces them once discovery has run.
+   */
+  private attachCachedWriteHandlers(accessory: PlatformAccessory): void {
+    const device = accessory.context?.device
+    if (!device?.id || isStatelessControllerModel(device.model)) {
+      return
+    }
+    // An excluded device is removed by discovery; until then a write to it
+    // fails instead of being sent (no handler at all would report success).
+    // The config is not checked yet when it is invalid, so read it with care.
+    const excluded = this.isDeviceExcluded(
+      device,
+      upperCaseStrings(this.config?.excludedModels),
+      upperCaseStrings(this.config?.excludedSerials),
+    )
+    const refuse = (_value: unknown, callback: (err?: Error) => void): void => {
+      callback(new Error(`${device.name} is excluded in the plugin settings`))
+    }
+    for (const serviceType of [hap.Service.Fan, hap.Service.Lightbulb, hap.Service.Switch, hap.Service.Outlet]) {
+      const service = accessory.getService(serviceType)
+      if (!service) {
+        continue
+      }
+      const on = service.getCharacteristic(hap.Characteristic.On)
+      on.removeAllListeners('set')
+      on.on('set', excluded ? refuse : this.createPowerSetter(device))
+      for (const level of [hap.Characteristic.Brightness, hap.Characteristic.RotationSpeed]) {
+        if (this.serviceHasCharacteristic(service, level)) {
+          const characteristic = service.getCharacteristic(level)
+          characteristic.removeAllListeners('set')
+          characteristic.on('set', excluded ? refuse : this.createLevelSetter(device))
+        }
+      }
+    }
   }
 
   /**
@@ -1481,6 +1571,12 @@ export class LevitonDecoraSmartPlatform {
     if (isStatelessControllerModel(model)) {
       this.log.debug(`Skipping controller device: ${device.name} (${model})`)
       return
+    }
+
+    // A HomeKit write running or just finished (for example one made during
+    // startup) is newer than anything a status read could return.
+    if (this.hasRecentHomeKitCommand(device.id)) {
+      readStatus = false
     }
 
     if (FAN_MODELS.includes(model)) {
@@ -1811,12 +1907,19 @@ export class LevitonDecoraSmartPlatform {
 
   /**
    * Sends a device's pending HomeKit writes to Leviton as one request within
-   * {@link WRITE_BUDGET_MS}, and reports the real outcome to every write. On
-   * failure, schedules a re-read of the device.
+   * {@link WRITE_BUDGET_MS}, and reports the real outcome to every write. A
+   * write that a newer one replaces gets the newer one's outcome. On failure,
+   * schedules a re-read of the device.
    */
   private async runDeviceWrite(device: DeviceInfo, write: PendingDeviceWrite): Promise<void> {
     const generation = (this.writeGeneration.get(device.id) ?? 0) + 1
     this.writeGeneration.set(device.id, generation)
+    const running: RunningDeviceWrite = { replaced: [] }
+    const previous = this.runningWrites.get(device.id)
+    if (previous) {
+      previous.replacedBy = running
+    }
+    this.runningWrites.set(device.id, running)
     // Stop any earlier write for this device so its retries cannot undo this one.
     const previousAbort = this.activeWriteAbort.get(device.id)
     if (previousAbort && !previousAbort.signal.aborted) {
@@ -1838,6 +1941,11 @@ export class LevitonDecoraSmartPlatform {
       ? 'setPower'
       : state.power === undefined ? 'setBrightness' : 'setPowerAndBrightness'
     const answer = (err?: Error): void => {
+      running.outcome = { error: err }
+      // Replaced writes first: HomeKit keeps the value of the write it hears about last.
+      for (const settle of running.replaced.splice(0)) {
+        settle(err)
+      }
       for (const callback of write.callbacks) {
         if (err) {
           callback(err)
@@ -1856,6 +1964,7 @@ export class LevitonDecoraSmartPlatform {
       await this.withinWriteBudget(
         signal =>
           this.withTokenRetry(async () => {
+            await this.waitForFirstSignIn(signal)
             const token = await this.ensureValidToken()
             await this.client.setDeviceState(device.id, token, state, {
               signal,
@@ -1876,10 +1985,12 @@ export class LevitonDecoraSmartPlatform {
       answer()
     } catch (err) {
       // A newer command for this device already started (or this abort was it).
-      // HomeKit has the newer values from the later set handlers.
+      // This write succeeds or fails with it, so a write that was never sent is
+      // not reported as done.
       if (!isCurrent() || (err instanceof Error && err.message === WRITE_SUPERSEDED_MESSAGE)) {
         this.log.debug(`${device.name}: ${label} (HomeKit) superseded by a newer command`)
-        answer()
+        const settleThis = this.settleOnce(write.callbacks, startTime + WRITE_BUDGET_MS)
+        this.passOutcomeOn(running, [...running.replaced.splice(0), settleThis])
         return
       }
       this.recordThrottleIfRateLimited(err)
@@ -1894,8 +2005,58 @@ export class LevitonDecoraSmartPlatform {
       if (writeController && this.activeWriteAbort.get(device.id) === writeController) {
         this.activeWriteAbort.delete(device.id)
       }
+      if (this.runningWrites.get(device.id) === running) {
+        this.runningWrites.delete(device.id)
+      }
       this.finishHomeKitWrite(device.id)
     }
+  }
+
+  /**
+   * Gives the answers of replaced writes to the newest write that replaced
+   * them, or that write's outcome at once when it is already known.
+   */
+  private passOutcomeOn(from: RunningDeviceWrite, settles: Array<(err?: Error) => void>): void {
+    let target = from.replacedBy
+    while (target?.replacedBy) {
+      target = target.replacedBy
+    }
+    for (const settle of settles) {
+      if (!target) {
+        settle(new Error(WRITE_SUPERSEDED_MESSAGE))
+      } else if (target.outcome) {
+        // The newer write was already answered. A success now would make
+        // HomeKit show this older value, so it fails instead.
+        settle(target.outcome.error ?? new Error(WRITE_SUPERSEDED_MESSAGE))
+      } else {
+        target.replaced.push(settle)
+      }
+    }
+  }
+
+  /**
+   * Returns a function that answers `callbacks` once, with the first outcome
+   * it gets, or with a timeout at `deadline` so HomeKit is not left waiting.
+   */
+  private settleOnce(callbacks: Array<(err?: Error) => void>, deadline: number): (err?: Error) => void {
+    let done = false
+    const finish = (err?: Error): void => {
+      if (done) {
+        return
+      }
+      done = true
+      clearTimeout(timer)
+      for (const callback of callbacks) {
+        if (err) {
+          callback(err)
+        } else {
+          callback()
+        }
+      }
+    }
+    // finish only runs after this line, so it never sees `timer` unset.
+    const timer = setTimeout(() => finish(new Error(REPLACED_WRITE_TIMEOUT_MESSAGE)), Math.max(0, deadline - Date.now()))
+    return finish
   }
 
   /**
@@ -1917,7 +2078,9 @@ export class LevitonDecoraSmartPlatform {
    * aborts the in-flight request and stops any retry from starting.
    *
    * `register` receives the AbortController so a newer write for the same device
-   * can cancel this one.
+   * (or shutdown) can cancel this one. A cancelled write stops waiting at once,
+   * even while its request waits to retry, so it is answered before the newer
+   * write and HomeKit keeps the newer value.
    */
   private async withinWriteBudget(
     operation: (signal: AbortSignal) => Promise<void>,
@@ -1933,14 +2096,20 @@ export class LevitonDecoraSmartPlatform {
         reject(budgetError)
       }, WRITE_BUDGET_MS)
     })
+    let onAbort: () => void = () => {}
+    const cancelled = new Promise<never>((_, reject) => {
+      onAbort = () => reject(controller.signal.reason)
+      controller.signal.addEventListener('abort', onAbort, { once: true })
+    })
     const pending = operation(controller.signal)
     // The losing side of the race still settles later; keep that from surfacing
     // as an unhandled rejection.
     pending.catch(() => {})
     try {
-      await Promise.race([pending, deadline])
+      await Promise.race([pending, deadline, cancelled])
     } finally {
       clearTimeout(timer)
+      controller.signal.removeEventListener('abort', onAbort)
     }
   }
 
@@ -1949,7 +2118,8 @@ export class LevitonDecoraSmartPlatform {
    * device actually did. Repeated failures for one device share one re-read.
    */
   private scheduleWriteFailureRecheck(device: DeviceInfo): void {
-    if (this.isShuttingDown) {
+    // Without a session the re-read would only start another sign-in.
+    if (this.isShuttingDown || !this.currentLoginResponse) {
       return
     }
     const existing = this.writeRecheckTimers.get(device.id)
@@ -1966,10 +2136,65 @@ export class LevitonDecoraSmartPlatform {
   }
 
   /**
+   * Resolves once there is a session. A write that arrives before the first
+   * sign-in waits for the attempt that is running, and fails at once when none
+   * is running or startup has stopped for good. When the write budget runs out
+   * first the error says so; any other abort (a newer command, shutdown)
+   * passes its own reason through.
+   */
+  private waitForFirstSignIn(signal: AbortSignal): Promise<void> {
+    if (this.currentLoginResponse) {
+      return Promise.resolve()
+    }
+    if (this.signInStoppedReason !== null) {
+      return Promise.reject(new Error(this.signInStoppedReason))
+    }
+    if (this.signInAttempts === 0 && this.hasStartedSigningIn) {
+      return Promise.reject(new Error(`${NOT_SIGNED_IN_MESSAGE}: the next sign-in attempt has not started`))
+    }
+    return new Promise((resolve, reject) => {
+      const waiter = {
+        resolve: () => {
+          signal.removeEventListener('abort', onAbort)
+          resolve()
+        },
+        reject: (error: Error) => {
+          signal.removeEventListener('abort', onAbort)
+          reject(error)
+        },
+      }
+      const onAbort = (): void => {
+        this.signInWaiters.delete(waiter)
+        reject(signal.reason instanceof TimeoutError ? new Error(`${NOT_SIGNED_IN_MESSAGE}: the sign-in did not finish in time`) : signal.reason)
+      }
+      if (signal.aborted) {
+        onAbort()
+        return
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
+      this.signInWaiters.add(waiter)
+    })
+  }
+
+  /** Lets every waiting write go (no error) or fail with `error`. */
+  private answerSignInWaiters(error: Error | null): void {
+    const waiters = [...this.signInWaiters]
+    this.signInWaiters.clear()
+    for (const waiter of waiters) {
+      if (error) {
+        waiter.reject(error)
+      } else {
+        waiter.resolve()
+      }
+    }
+  }
+
+  /**
    * Store login response and compute token expiry
    */
   private setLoginResponse(loginResponse: LoginResponse): void {
     this.currentLoginResponse = loginResponse
+    this.answerSignInWaiters(null)
     if (typeof loginResponse.ttl === 'number' && Number.isFinite(loginResponse.ttl)) {
       this.tokenExpiresAt = Date.now() + loginResponse.ttl * 1000
     } else {
@@ -2021,6 +2246,8 @@ export class LevitonDecoraSmartPlatform {
    * Network failures are not reported: they say nothing about the credentials.
    */
   private async signIn(debugLog?: (msg: string) => void): Promise<LoginResponse> {
+    this.signInAttempts++
+    this.hasStartedSigningIn = true
     try {
       const loginResponse = await this.client.login(this.config.email, this.config.password, debugLog)
       this.signals?.recordSignInResult(false)
@@ -2029,7 +2256,12 @@ export class LevitonDecoraSmartPlatform {
       if (err instanceof AuthenticationError) {
         this.signals?.recordSignInResult(true)
       }
+      if (!this.currentLoginResponse) {
+        this.answerSignInWaiters(new Error(`${NOT_SIGNED_IN_MESSAGE}: the sign-in failed`))
+      }
       throw err
+    } finally {
+      this.signInAttempts--
     }
   }
 
@@ -2414,6 +2646,7 @@ export class LevitonDecoraSmartPlatform {
       }
     }
     this.activeWriteAbort.clear()
+    this.answerSignInWaiters(new Error('Homebridge is shutting down'))
 
     for (const timer of this.writeRecheckTimers.values()) {
       clearTimeout(timer)

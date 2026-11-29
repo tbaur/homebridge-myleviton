@@ -130,6 +130,7 @@ The plugin does not answer HomeKit before Leviton confirms the change. If it did
 1. Finishes every write within **8 seconds**, below HomeKit's 9-second limit, so HomeKit always gets the real result
 2. If Leviton has not confirmed the change by then, cancels the request and reports a failure; Home keeps showing the last confirmed state, and the log shows `<name>: ON (HomeKit) failed after ...`
 3. Re-reads that device **3 seconds** after a failed write, because Leviton sometimes applies a change after the request failed
+4. During startup, waits for the sign-in to My Leviton before sending a write, within the same 8 seconds; if the sign-in does not finish, the write fails with `not signed in to My Leviton yet`
 
 ### When to ignore it
 

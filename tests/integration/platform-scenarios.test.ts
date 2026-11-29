@@ -109,6 +109,24 @@ describe('platform against the fake Leviton server', () => {
     await homebridge.launch()
   }
 
+  /**
+   * Like restart(), but returns while startup is still running, so a test can
+   * act on cached accessories before sign-in and discovery finish.
+   */
+  let latestPlatform: LevitonDecoraSmartPlatform | null = null
+
+  function restartWithoutWaiting(config: LevitonConfig = CONFIG): Promise<void> {
+    const cache = homebridge.shutdown()
+    homebridge = createHomebridgeDouble(storagePath, cache)
+    registerPlatform(homebridge.api)
+    const platform = new LevitonDecoraSmartPlatform(homebridge.log, config, homebridge.api)
+    latestPlatform = platform
+    for (const accessory of homebridge.accessories) {
+      platform.configureAccessory(accessory as unknown as Parameters<typeof platform.configureAccessory>[0])
+    }
+    return homebridge.launch()
+  }
+
   function setListeners(name: string): number {
     const accessory = accessoryNamed(name)
     const service = accessory.services.find(candidate => candidate.type.kind !== 'AccessoryInformation')
@@ -593,6 +611,210 @@ describe('platform against the fake Leviton server', () => {
         fake.failNext('permissions', { status: 200, body: '[{"residentialAccountId":10},{"access":"owner"}]' })
         await expectZoneTwoKeptUnmarked()
       })
+    })
+  })
+
+  describe('HomeKit writes during startup', () => {
+    function zoneTwoOn() {
+      return serviceOf(homebridge.accessories, 'Zone Two', 'Switch').getCharacteristic(fakeHap.Characteristic.On)
+    }
+
+    function writesTo(deviceId: number) {
+      return fake.requests.filter(request => request.route === 'setDevice' && request.path.endsWith(`/${deviceId}`))
+    }
+
+    it('sends a write that arrives while sign-in is still running, with no extra sign-in', async () => {
+      await startPlatform()
+      fake.setDeviceState(1002, { power: 'OFF' })
+      fake.failNext('login', { delayMs: 400, passThrough: true })
+      const loginsBefore = fake.count('login')
+
+      const launching = restartWithoutWaiting()
+      await homekitWrite(zoneTwoOn(), true)
+      await launching
+
+      expect(writesTo(1002)).toHaveLength(1)
+      expect(writesTo(1002)[0].body).toEqual({ power: 'ON' })
+      expect(fake.devices.get(1002)?.power).toBe('ON')
+      expect(fake.count('login') - loginsBefore).toBe(1)
+    })
+
+    it('keeps the startup write when the startup status read is stale', async () => {
+      await startPlatform()
+      fake.setDeviceState(1002, { power: 'OFF' })
+      fake.failNext('login', { delayMs: 400, passThrough: true })
+      // Leviton answers the startup read of Zone Two with its state from before the write.
+      const stale = { ...fake.devices.get(1002)!, power: 'OFF' }
+      fake.failNext('deviceStatus', { status: 200, body: JSON.stringify(stale), path: '/api/IotSwitches/1002' })
+
+      const launching = restartWithoutWaiting()
+      await homekitWrite(zoneTwoOn(), true)
+      await launching
+
+      expect(zoneTwoOn().value).toBe(true)
+    })
+
+    it('sends a write once signed in, even when the rest of discovery fails', async () => {
+      await startPlatform()
+      // Sign-in works; listing residences fails for this whole startup.
+      fake.failNext('permissions', { status: 502 }, 20)
+
+      await restartWithoutWaiting()
+      await homekitWrite(zoneTwoOn(), true)
+
+      expect(writesTo(1002)).toHaveLength(1)
+    })
+
+    it('answers No Response at once, and sends nothing, when Leviton cannot be reached at startup', async () => {
+      await startPlatform()
+      // Every sign-in attempt in this startup fails at the load balancer.
+      fake.failNext('login', { status: 502 }, 20)
+
+      await restartWithoutWaiting()
+      const started = Date.now()
+
+      await expect(homekitWrite(zoneTwoOn(), true)).rejects.toBe(HAP_STATUS.SERVICE_COMMUNICATION_FAILURE)
+      expect(Date.now() - started).toBeLessThan(2000)
+      expect(fake.requests.some(request => request.route === 'setDevice')).toBe(false)
+      expect(logged('warn', 'not signed in to My Leviton yet')).toBe(true)
+    })
+
+    it('fails at once when Leviton rejects the password at startup', async () => {
+      await startPlatform()
+
+      await restartWithoutWaiting({ ...CONFIG, password: 'wrong-password' })
+      const started = Date.now()
+
+      await expect(homekitWrite(zoneTwoOn(), true)).rejects.toBe(HAP_STATUS.SERVICE_COMMUNICATION_FAILURE)
+      expect(Date.now() - started).toBeLessThan(2000)
+      expect(logged('warn', 'not retried until Homebridge restarts')).toBe(true)
+    })
+
+    it('refuses a write to a device excluded in the settings instead of sending it', async () => {
+      await startPlatform()
+      fake.failNext('login', { delayMs: 400, passThrough: true })
+
+      const launching = restartWithoutWaiting({ ...CONFIG, excludedSerials: ['SERIAL-0002'] })
+      await expect(homekitWrite(zoneTwoOn(), true)).rejects.toBe(HAP_STATUS.SERVICE_COMMUNICATION_FAILURE)
+      await launching
+
+      expect(writesTo(1002)).toHaveLength(0)
+    })
+
+    it('says Homebridge is shutting down when it stops during the wait', async () => {
+      await startPlatform()
+      fake.failNext('login', { delayMs: 2000, passThrough: true })
+
+      void restartWithoutWaiting()
+      const write = homekitWrite(zoneTwoOn(), true)
+      // Internal state, read only to know the write is now waiting on the sign-in.
+      const waiting = () => (latestPlatform as unknown as { signInWaiters: Set<unknown> }).signInWaiters.size
+      await waitFor(() => waiting() === 1, 'the write to wait for sign-in')
+      homebridge.shutdown()
+
+      await expect(write).rejects.toBe(HAP_STATUS.SERVICE_COMMUNICATION_FAILURE)
+      expect(logged('warn', 'shutting down')).toBe(true)
+      expect(logged('warn', 'not signed in')).toBe(false)
+      expect(waiting()).toBe(0)
+    })
+
+    it('fails a replaced write, never sent, when the write that replaced it fails', async () => {
+      await startPlatform()
+      // Every sign-in attempt in this startup waits, then fails at the load balancer.
+      fake.failNext('login', { status: 502, delayMs: 300 }, 3)
+
+      const launching = restartWithoutWaiting()
+      const first = homekitWrite(zoneTwoOn(), true)
+      // Internal state, read only to know the first write is now waiting on the sign-in.
+      const waiting = () => (latestPlatform as unknown as { signInWaiters: Set<unknown> }).signInWaiters.size
+      await waitFor(() => waiting() === 1, 'the first write to wait for sign-in')
+      const second = homekitWrite(zoneTwoOn(), false)
+
+      await expect(second).rejects.toBe(HAP_STATUS.SERVICE_COMMUNICATION_FAILURE)
+      await expect(first).rejects.toBe(HAP_STATUS.SERVICE_COMMUNICATION_FAILURE)
+      await launching
+      expect(writesTo(1002)).toHaveLength(0)
+      expect(zoneTwoOn().value).toBe(false)
+    })
+
+    it('starts normally, and still refuses writes, with an exclusion list that is not a list of text', async () => {
+      await startPlatform()
+      const config = { ...CONFIG, excludedSerials: [12345], excludedModels: 'DW15S' } as unknown as LevitonConfig
+
+      await restart(config)
+
+      expect(names()).toEqual(['Zone One', 'Zone Two'])
+      await expect(homekitWrite(zoneTwoOn(), true)).rejects.toBe(HAP_STATUS.SERVICE_COMMUNICATION_FAILURE)
+      expect(writesTo(1002)).toHaveLength(0)
+    })
+
+    it('starts normally, and keeps the accessory, when a cached serial is a number', async () => {
+      await startPlatform()
+      const uuid = accessoryNamed('Zone Two').UUID
+      ;(accessoryNamed('Zone Two').context.device as { serial: unknown }).serial = 2
+
+      await restart()
+
+      expect(names()).toEqual(['Zone One', 'Zone Two'])
+      expect(accessoryNamed('Zone Two').UUID).toBe(uuid)
+      expect(logged('warn', 'Could not prepare Zone Two for HomeKit changes')).toBe(true)
+    })
+  })
+
+  describe('a HomeKit write that a newer one replaces', () => {
+    function zoneTwoOn() {
+      return serviceOf(homebridge.accessories, 'Zone Two', 'Switch').getCharacteristic(fakeHap.Characteristic.On)
+    }
+
+    function writesTo(deviceId: number) {
+      return fake.requests.filter(request => request.route === 'setDevice' && request.path.endsWith(`/${deviceId}`))
+    }
+
+    it('keeps the newer value when the replaced write was waiting to retry', async () => {
+      await startPlatform()
+      // The first write gets a fast 502, so the client waits before its retry.
+      fake.failNext('setDevice', { status: 502, path: '/api/IotSwitches/1002' })
+
+      const first = homekitWrite(zoneTwoOn(), true)
+      await waitFor(() => writesTo(1002).length === 1, 'the first write to reach Leviton')
+      const second = homekitWrite(zoneTwoOn(), false)
+
+      await expect(second).resolves.toBeUndefined()
+      await expect(first).resolves.toBeUndefined()
+      expect(fake.devices.get(1002)?.power).toBe('OFF')
+      expect(zoneTwoOn().value).toBe(false)
+    })
+
+    it('succeeds with the newer write, and HomeKit shows the newer value', async () => {
+      await startPlatform()
+      // The first write hangs at Leviton, so the second replaces it while it runs.
+      fake.failNext('setDevice', { status: 502, delayMs: 5000, path: '/api/IotSwitches/1002' })
+
+      const first = homekitWrite(zoneTwoOn(), true)
+      await waitFor(() => writesTo(1002).length === 1, 'the first write to reach Leviton')
+      const second = homekitWrite(zoneTwoOn(), false)
+
+      await expect(second).resolves.toBeUndefined()
+      await expect(first).resolves.toBeUndefined()
+      expect(zoneTwoOn().value).toBe(false)
+      expect(fake.devices.get(1002)?.power).toBe('OFF')
+    })
+
+    it('passes the newest outcome along a chain of replaced writes', async () => {
+      await startPlatform()
+      fake.failNext('setDevice', { status: 502, delayMs: 5000, path: '/api/IotSwitches/1002' }, 2)
+
+      const first = homekitWrite(zoneTwoOn(), true)
+      await waitFor(() => writesTo(1002).length === 1, 'the first write to reach Leviton')
+      const second = homekitWrite(zoneTwoOn(), false)
+      await waitFor(() => writesTo(1002).length === 2, 'the second write to reach Leviton')
+      const third = homekitWrite(zoneTwoOn(), true)
+
+      await expect(third).resolves.toBeUndefined()
+      await expect(second).resolves.toBeUndefined()
+      await expect(first).resolves.toBeUndefined()
+      expect(zoneTwoOn().value).toBe(true)
+      expect(fake.devices.get(1002)?.power).toBe('ON')
     })
   })
 })

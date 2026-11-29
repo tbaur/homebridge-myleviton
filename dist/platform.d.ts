@@ -18,6 +18,10 @@ export declare class LevitonDecoraSmartPlatform {
     private readonly log;
     private client;
     private currentLoginResponse;
+    private readonly signInWaiters;
+    private signInAttempts;
+    private hasStartedSigningIn;
+    private signInStoppedReason;
     private tokenExpiresAt;
     private tokenRefreshPromise;
     private lastRefreshFailureAt;
@@ -39,6 +43,7 @@ export declare class LevitonDecoraSmartPlatform {
     private pendingWrites;
     private writeGeneration;
     private activeWriteAbort;
+    private runningWrites;
     private writeRecheckTimers;
     private lastPushes;
     private lastPollCycleStartedAt;
@@ -174,6 +179,12 @@ export declare class LevitonDecoraSmartPlatform {
      */
     configureAccessory(accessory: PlatformAccessory): void;
     /**
+     * Attaches the On and level handlers to a cached accessory's existing
+     * services, so a HomeKit write before discovery reaches Leviton (or fails
+     * visibly). setupService replaces them once discovery has run.
+     */
+    private attachCachedWriteHandlers;
+    /**
      * Removes what older versions cached but the plugin never reads: the auth
      * token, and every device field outside {@link CACHED_DEVICE_FIELDS}, such
      * as the home's location and the switch's Matter setup codes.
@@ -296,10 +307,21 @@ export declare class LevitonDecoraSmartPlatform {
     private startPendingWrite;
     /**
      * Sends a device's pending HomeKit writes to Leviton as one request within
-     * {@link WRITE_BUDGET_MS}, and reports the real outcome to every write. On
-     * failure, schedules a re-read of the device.
+     * {@link WRITE_BUDGET_MS}, and reports the real outcome to every write. A
+     * write that a newer one replaces gets the newer one's outcome. On failure,
+     * schedules a re-read of the device.
      */
     private runDeviceWrite;
+    /**
+     * Gives the answers of replaced writes to the newest write that replaced
+     * them, or that write's outcome at once when it is already known.
+     */
+    private passOutcomeOn;
+    /**
+     * Returns a function that answers `callbacks` once, with the first outcome
+     * it gets, or with a timeout at `deadline` so HomeKit is not left waiting.
+     */
+    private settleOnce;
     /**
      * Ends in-flight tracking for one write and starts the echo window from now,
      * so a slow write's late echo or failure re-read is not logged as external.
@@ -310,7 +332,9 @@ export declare class LevitonDecoraSmartPlatform {
      * aborts the in-flight request and stops any retry from starting.
      *
      * `register` receives the AbortController so a newer write for the same device
-     * can cancel this one.
+     * (or shutdown) can cancel this one. A cancelled write stops waiting at once,
+     * even while its request waits to retry, so it is answered before the newer
+     * write and HomeKit keeps the newer value.
      */
     private withinWriteBudget;
     /**
@@ -318,6 +342,16 @@ export declare class LevitonDecoraSmartPlatform {
      * device actually did. Repeated failures for one device share one re-read.
      */
     private scheduleWriteFailureRecheck;
+    /**
+     * Resolves once there is a session. A write that arrives before the first
+     * sign-in waits for the attempt that is running, and fails at once when none
+     * is running or startup has stopped for good. When the write budget runs out
+     * first the error says so; any other abort (a newer command, shutdown)
+     * passes its own reason through.
+     */
+    private waitForFirstSignIn;
+    /** Lets every waiting write go (no error) or fail with `error`. */
+    private answerSignInWaiters;
     /**
      * Store login response and compute token expiry
      */

@@ -168,6 +168,8 @@ Advanced documentation for power users, developers, and troubleshooting.
 
 ### Device Discovery
 
+Homebridge shows cached accessories in Home before the plugin has signed in. Each one gets its on/off and level handlers right away, so a change made during startup is not lost: it waits for the sign-in, within the same 8-second limit as any write, and is sent to Leviton. If sign-in does not finish in time (for example, Leviton is unreachable), Home shows No Response and the log says `not signed in to My Leviton yet`.
+
 1. Authenticates with the My Leviton API
 2. Loads **all** residential permissions and merges devices (deduped by id)
 3. For each permission: residential account → its primary residence plus every residence listed for the account → `iotSwitches`. A residence shared with you directly (a permission with a residence and no account) is read too.
@@ -212,7 +214,7 @@ A change to both power and brightness (or fan speed) is logged as one line.
 
 | Label | Meaning |
 |-------|---------|
-| `HomeKit` | A write sent by this plugin. When one HomeKit action sets both power and brightness (or fan speed), the plugin sends them to Leviton in one request. A newer write for the same device cancels an older one that is still in flight or waiting to retry, so a late retry cannot undo it. A failed write logs `Zone One: ON (HomeKit) failed after …`. |
+| `HomeKit` | A write sent by this plugin. When one HomeKit action sets both power and brightness (or fan speed), the plugin sends them to Leviton in one request. A newer write for the same device cancels an older one that is still in flight or waiting to retry, so a late retry cannot undo it. HomeKit then gets the newer write's result for both. A failed write logs `Zone One: ON (HomeKit) failed after …`. |
 | `At switch` | The switch reported a change of its own, such as a paddle press. Changes from a Leviton schedule can also show this label. |
 | `Switch applied command` | The switch reported that it applied a command from the cloud, and no cloud command for it arrived in the 3 seconds before. Seen right after a paddle press, it means the switch applied an older command late. |
 | `Switch timer` | The switch's auto-off timer turned it off. |
