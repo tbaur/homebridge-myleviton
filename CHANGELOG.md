@@ -5,6 +5,13 @@ All notable changes to homebridge-myleviton will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.4.1](https://github.com/tbaur/homebridge-myleviton/compare/v4.4.0...v4.4.1) (2026-11-29)
+
+
+### Bug Fixes
+
+* retry HomeKit writes within the 8-second limit ([#156](https://github.com/tbaur/homebridge-myleviton/issues/156)) ([5eb864a](https://github.com/tbaur/homebridge-myleviton/commit/5eb864aa8961924278d6634f50eaaa26cf3e885f))
+
 ## [4.4.0](https://github.com/tbaur/homebridge-myleviton/compare/v4.3.0...v4.4.0) (2026-11-29)
 
 
