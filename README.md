@@ -21,7 +21,7 @@ Control your **My Leviton Decora Smart** WiFi devices through Apple HomeKit usin
 
 ### Reliability
 - **Real-Time Updates** — Instant state sync via WebSocket
-- **Automatic State Sync** — Polls device state every 30 seconds as safety net (also refreshes motion/occupancy)
+- **Automatic State Sync** — Re-reads every device's state as a safety net, in one request per home: every 30 seconds while the live connection is down, every 2 minutes while it is up (also refreshes motion/occupancy)
 - **Automatic Retry** — Transient network and 5xx errors are retried with exponential backoff
 - **Self-Healing Startup** — Retries device discovery after a transient outage at boot instead of staying offline until restart
 - **Rate Limiting** — Prevents API throttling (300 requests/minute)

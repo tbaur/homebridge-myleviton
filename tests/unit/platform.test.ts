@@ -837,11 +837,9 @@ describe('LevitonDecoraSmartPlatform', () => {
       // minLevel is a dimming floor. Using it as minStep would let HomeKit
       // request only multiples of it and round intermediate speeds away.
       const { mockLog, mockAPI, mockClient } = setupMocks()
-      const device = { id: 'dev-1', name: 'Test Fan', model: 'DW4SF', serial: 'ABC123' }
+      // The device list carries each device's state and level range.
+      const device = { id: 'dev-1', name: 'Test Fan', model: 'DW4SF', serial: 'ABC123', power: 'ON', brightness: 50, minLevel: 10, maxLevel: 80 }
       mockClient.getDevices.mockResolvedValue([device])
-      mockClient.getDeviceStatus.mockResolvedValue({
-        power: 'ON', brightness: 50, minLevel: 10, maxLevel: 80,
-      })
 
       const speedChar = mockCharacteristic()
       const fanService = mockService('Test Fan')
@@ -1639,7 +1637,7 @@ describe('Service setup for all device types', () => {
         const service = accessory.getService()
         expect(service.getCharacteristic).toHaveBeenCalledWith('On')
         expect(service.getCharacteristic).toHaveBeenCalledWith('Brightness')
-        expect(mockClient.getDeviceStatus).toHaveBeenCalledWith(device.id, 'test-token')
+        expect(mockClient.getDeviceStatus).not.toHaveBeenCalled() // state comes from the device list
       })
     })
   })
@@ -1678,7 +1676,7 @@ describe('Service setup for all device types', () => {
       const service = accessory.getService()
       expect(service.getCharacteristic).toHaveBeenCalledWith('On')
       expect(service.getCharacteristic).toHaveBeenCalledWith('RotationSpeed')
-      expect(mockClient.getDeviceStatus).toHaveBeenCalledWith(device.id, 'test-token')
+      expect(mockClient.getDeviceStatus).not.toHaveBeenCalled() // state comes from the device list
     })
   })
 
@@ -1697,7 +1695,7 @@ describe('Service setup for all device types', () => {
         
         const service = accessory.getService()
         expect(service.getCharacteristic).toHaveBeenCalledWith('On')
-        expect(mockClient.getDeviceStatus).toHaveBeenCalledWith(device.id, 'test-token')
+        expect(mockClient.getDeviceStatus).not.toHaveBeenCalled() // state comes from the device list
       })
     })
   })
@@ -1717,7 +1715,7 @@ describe('Service setup for all device types', () => {
         
         const service = accessory.getService()
         expect(service.getCharacteristic).toHaveBeenCalledWith('On')
-        expect(mockClient.getDeviceStatus).toHaveBeenCalledWith(device.id, 'test-token')
+        expect(mockClient.getDeviceStatus).not.toHaveBeenCalled() // state comes from the device list
       })
     })
   })
@@ -1732,8 +1730,8 @@ describe('Characteristic handlers for all device types', () => {
     ALL_CONTROLLABLE_MODELS.forEach(model => {
       it(`should NOT register a power get handler for ${model} (value set via updateValue)`, async () => {
         const { mockLog, mockAPI, mockClient } = setupMocks()
-        mockClient.getDeviceStatus.mockResolvedValue({ power: 'ON', brightness: 50 })
-        const device = { id: 'dev-1', name: 'Test Device', model, serial: 'ABC123' }
+        // The device list carries the state that setup shows.
+        const device = { id: 'dev-1', name: 'Test Device', model, serial: 'ABC123', power: 'ON', brightness: 50 }
         mockClient.getDevices.mockResolvedValue([device])
         
         const platform = new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
@@ -1792,8 +1790,8 @@ describe('Characteristic handlers for all device types', () => {
     modelsWithBrightness.forEach(model => {
       it(`should NOT register brightness get handler for ${model} (value set via updateValue)`, async () => {
         const { mockLog, mockAPI, mockClient } = setupMocks()
-        mockClient.getDeviceStatus.mockResolvedValue({ power: 'ON', brightness: 75, minLevel: 1, maxLevel: 100 })
-        const device = { id: 'dev-1', name: 'Test Device', model, serial: 'ABC123' }
+        // The device list carries the state that setup shows.
+        const device = { id: 'dev-1', name: 'Test Device', model, serial: 'ABC123', power: 'ON', brightness: 75, minLevel: 1, maxLevel: 100 }
         mockClient.getDevices.mockResolvedValue([device])
         
         const platform = new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
@@ -1809,8 +1807,8 @@ describe('Characteristic handlers for all device types', () => {
         const getHandlerCalls = brightnessChar.on.mock.calls.filter((call: [string, unknown]) => call[0] === 'get')
         expect(getHandlerCalls.length).toBe(0)
         
-        // Initial status should still be fetched to set the initial value
-        expect(mockClient.getDeviceStatus).toHaveBeenCalledWith(device.id, 'test-token')
+        // The initial value comes from the device list, with no status request
+        expect(mockClient.getDeviceStatus).not.toHaveBeenCalled()
       })
     })
   })
@@ -2386,6 +2384,28 @@ describe('Latency logging', () => {
       expect(mockClient.login).not.toHaveBeenCalled()
     })
 
+    it('signs in once for a device or residence key that Leviton refuses, then blames it', async () => {
+      const { mockLog, mockAPI, mockClient } = setupMocks()
+      const { AuthenticationError } = jest.requireActual<typeof import('../../src/errors')>('../../src/errors')
+      const platform = new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
+      const internals = platform as unknown as {
+        currentLoginResponse: { id: string; userId: string; ttl: number }
+        withTokenRetry: <T>(op: (token: string) => Promise<T>, resource?: string) => Promise<T>
+      }
+      internals.currentLoginResponse = { id: 'test-token', userId: 'user-123', ttl: -1 }
+      const refuse = jest.fn((): Promise<string> => Promise.reject(new AuthenticationError('Unauthorized')))
+
+      for (const resource of ['dev-1', 'residence:100']) {
+        mockClient.login.mockClear()
+        await expect(internals.withTokenRetry(refuse, resource)).rejects.toThrow(AuthenticationError)
+        expect(mockClient.login).toHaveBeenCalledTimes(1)
+
+        // Refused again: no new sign-in.
+        await expect(internals.withTokenRetry(refuse, resource)).rejects.toThrow(AuthenticationError)
+        expect(mockClient.login).toHaveBeenCalledTimes(1)
+      }
+    })
+
     it('asks for a new token when the WebSocket refuses it, unless a sign-in just happened', async () => {
       const { mockLog, mockAPI, mockClient } = setupMocks()
       const platform = new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
@@ -2935,6 +2955,95 @@ describeWithSqlite('PagerDuty signals', () => {
       await mocks.mockAPI.emit('shutdown')
       jest.useRealTimers()
     }
+  })
+})
+
+describe('state from the device list at startup', () => {
+  type Status = { power: 'ON' | 'OFF'; brightness?: number }
+  interface Internals {
+    discoveredStates: Map<string, { raw: unknown; requestedAt: number }>
+    recordTrustedState: (id: string, state: Partial<Status>) => void
+    getStatus: (device: { id: string; name: string }, fallback?: Status) => Promise<Status>
+  }
+  const device = { id: 'dev-1', name: 'Test Light' }
+
+  afterEach(() => {
+    jest.useRealTimers()
+  })
+
+  it('uses the listed record instead of a status request, once', async () => {
+    const { mockLog, mockAPI, mockClient } = setupMocks()
+    const internals = new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI) as unknown as Internals
+    internals.discoveredStates.set('dev-1', { raw: { power: 'ON', brightness: 40 }, requestedAt: Date.now() })
+    mockClient.getDeviceStatus.mockResolvedValue({ power: 'OFF', brightness: 0 })
+
+    await expect(internals.getStatus(device)).resolves.toMatchObject({ power: 'ON', brightness: 40 })
+    expect(mockClient.getDeviceStatus).not.toHaveBeenCalled()
+
+    // A later setup reads Leviton again.
+    await expect(internals.getStatus(device)).resolves.toMatchObject({ power: 'OFF' })
+    expect(mockClient.getDeviceStatus).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the listed level range, with the newer power and level, when an update arrived after the list', async () => {
+    jest.useFakeTimers()
+    const { mockLog, mockAPI } = setupMocks()
+    const internals = new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI) as unknown as Internals
+    internals.discoveredStates.set('dev-1', {
+      raw: { power: 'OFF', brightness: 40, minLevel: 10, maxLevel: 80 },
+      requestedAt: Date.now(),
+    })
+    await jest.advanceTimersByTimeAsync(500)
+    internals.recordTrustedState('dev-1', { power: 'ON', brightness: 60 })
+
+    await expect(internals.getStatus(device)).resolves.toMatchObject({ power: 'ON', brightness: 60, minLevel: 10, maxLevel: 80 })
+  })
+
+  it('keeps the current value when a WebSocket update arrived after the list was requested', async () => {
+    jest.useFakeTimers()
+    const { mockLog, mockAPI, mockClient } = setupMocks()
+    const internals = new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI) as unknown as Internals
+    internals.discoveredStates.set('dev-1', { raw: { power: 'ON' }, requestedAt: Date.now() })
+    await jest.advanceTimersByTimeAsync(500)
+    internals.recordTrustedState('dev-1', { power: 'OFF' })
+
+    await expect(internals.getStatus(device, { power: 'OFF', brightness: 0 })).resolves.toMatchObject({ power: 'OFF' })
+    expect(mockClient.getDeviceStatus).not.toHaveBeenCalled()
+  })
+})
+
+describe('device list reads in polls', () => {
+  // The device has no known residence (it was not in any list at startup), so
+  // this also covers: no device is read on its own while a list fails.
+  it('warns once when a residence list fails three polls in a row, reads no device on its own meanwhile, and says when it works again', async () => {
+    const { mockLog, mockAPI, mockClient } = setupMocks()
+    const internals = new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI) as unknown as {
+      currentLoginResponse: { id: string; userId: string; ttl: number }
+      residenceId: string
+      pollResidenceIds: string[]
+      accessories: Array<{ context: { device: { id: string; name: string; model: string } } }>
+      pollDevices: () => Promise<void>
+    }
+    internals.currentLoginResponse = { id: 'test-token', userId: 'user-123', ttl: -1 }
+    internals.residenceId = '100'
+    internals.pollResidenceIds = ['100']
+    internals.accessories = [{ context: { device: { id: 'dev-1', name: 'Test Light', model: 'DW15S' } } }]
+    mockClient.getDevices.mockRejectedValue(new Error('502 Bad Gateway'))
+    const warnings = () => mockLog.mock.calls.filter(([message]) => String(message).includes('polls in a row'))
+
+    await internals.pollDevices()
+    await internals.pollDevices()
+    expect(warnings()).toHaveLength(0)
+    await internals.pollDevices()
+    expect(warnings()).toHaveLength(1)
+    expect(String(warnings()[0]?.[0])).toContain('Could not read the device list for residence 100 in 3 polls in a row')
+    await internals.pollDevices()
+    expect(warnings()).toHaveLength(1)
+    expect(mockClient.getDeviceStatus).not.toHaveBeenCalled()
+
+    mockClient.getDevices.mockResolvedValue([{ id: 'dev-1', power: 'ON' }])
+    await internals.pollDevices()
+    expect(mockLog).toHaveBeenCalledWith(expect.stringContaining('The device list for residence 100 can be read again'))
   })
 })
 

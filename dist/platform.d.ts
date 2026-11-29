@@ -28,7 +28,7 @@ export declare class LevitonDecoraSmartPlatform {
     private signInFailure;
     private signInRetryMs;
     private signInRetryTimer;
-    private readonly refusedDeviceIds;
+    private readonly refusedResources;
     private isInitializing;
     private isAccountAccessRefused;
     private webSocket;
@@ -36,6 +36,17 @@ export declare class LevitonDecoraSmartPlatform {
     private isPolling;
     private isResyncPending;
     private residenceId;
+    /** Residences found by the last discovery. A poll reads each one's device list once. */
+    private pollResidenceIds;
+    /** The residence whose list each device was last seen in. */
+    private deviceResidence;
+    /** Polls in a row in which each residence's device list could not be read. */
+    private readonly residenceListFailures;
+    /**
+     * Each listed device's record from the discovery in progress, with the time
+     * its list was requested. Setup uses it instead of reading each device.
+     */
+    private readonly discoveredStates;
     private initRetryTimer;
     private initAttempt;
     private isShuttingDown;
@@ -270,6 +281,8 @@ export declare class LevitonDecoraSmartPlatform {
      * Gets device status with error handling
      */
     private getStatus;
+    /** A device's status from a Leviton record, or the last known state when the record has no usable power. */
+    private statusFromRead;
     /** The last known state when a status read failed or had nothing usable. */
     private statusFallback;
     /**
@@ -380,7 +393,8 @@ export declare class LevitonDecoraSmartPlatform {
     /**
      * Runs `operation` with the current token. If Leviton refuses it, signs in
      * again once and retries, unless a newer token is already in use (then that
-     * one is used) or `deviceId` was refused even with a fresh token before.
+     * one is used) or `resource` was refused even with a fresh token before.
+     * `resource` names what was asked for: a device id, or `residence:<id>`.
      */
     private withTokenRetry;
     /** The error for any request that needs a token while sign-in fails. */
@@ -431,6 +445,12 @@ export declare class LevitonDecoraSmartPlatform {
      */
     private fetchAndApplyDeviceStatus;
     /**
+     * Applies a device's record from Leviton (a single read or a residence list)
+     * to HomeKit, unless a HomeKit write or a newer WebSocket update makes it out
+     * of date. `requestedAt` is when the request that returned it was sent.
+     */
+    private applyStatusRead;
+    /**
      * True when a status read should not override the latest WebSocket update for
      * the device: the update arrived after the read was sent, or it arrived within
      * {@link PUSH_TRUST_WINDOW_MS} before the read and the read disagrees with it.
@@ -453,6 +473,13 @@ export declare class LevitonDecoraSmartPlatform {
      * updating with fallback values. This prevents incorrect state during outages.
      */
     private pollDevices;
+    /**
+     * A residence's device list could not be read in a poll. Its devices keep
+     * what Home shows; after a few polls in a row the log says so once.
+     */
+    private noteResidenceListFailed;
+    /** A residence's device list was read; logs once if it had been failing. */
+    private noteResidenceListRead;
     /**
      * Combines WebSocket push and REST poll signals for the connectivity sensor.
      * Online when the WebSocket is connected or a device request succeeded

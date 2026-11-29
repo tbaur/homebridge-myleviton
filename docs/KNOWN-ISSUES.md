@@ -190,25 +190,25 @@ No matching **warn** or **error** line appears in the log at default `loglevel: 
 
 ### What it means
 
-The `err` counter tracks **failed logical REST requests** (after retries are exhausted): timeouts, network blips, Leviton 5xx responses, or parse errors on a single device poll. One error in thousands of requests is a isolated transient failure.
+The `err` counter tracks **failed logical REST requests** (after retries are exhausted): timeouts, network blips, Leviton 5xx responses, or an answer that cannot be parsed. One error in thousands of requests is an isolated transient failure.
 
-Per-device poll failures are logged at **`debug`** only:
+Each poll reads each residence's device list once. A list that cannot be read is logged at **`debug`** only:
 
 ```
-Polling skipped for <device name>: <reason>
+Could not read the device list for residence <id>: <reason>
 ```
 
-At the default **info** log level, those lines are hidden — so diagnostics can report `err 1` while the main log looks clean.
+At the default **info** log level, those lines are hidden — so diagnostics can report `err 1` while the main log looks clean. If the same residence's list fails in 3 polls in a row, a **warn** line says so once, and an info line says when it can be read again. A device that is read on its own (an accessory kept from the cache that was not in any list at startup) logs `Polling skipped for <device name>: <reason>` at debug instead.
 
 ### What the plugin does
 
-- Preserves current HomeKit state on poll failure (does not push stale/fallback values)
+- Preserves current HomeKit state on poll failure (does not push stale/fallback values), and does not fall back to reading each device on its own while a list fails
 - Retries transient errors automatically (network, timeout, 5xx)
 - Next poll cycle usually succeeds; health stays **healthy** unless error rate crosses thresholds (see [README-DETAILED.md](README-DETAILED.md#diagnostics))
 
 ### How to see the underlying error
 
-Set `"loglevel": "debug"` in your platform config and reproduce or wait for the next poll failure. The `Polling skipped for ...` line will include the sanitized error (timeout, 5xx, network, etc.).
+Set `"loglevel": "debug"` in your platform config and reproduce or wait for the next poll failure. The `Could not read the device list ...` line (or `Polling skipped for ...` for a device read on its own) includes the sanitized error (timeout, 5xx, network, etc.).
 
 ---
 
@@ -218,7 +218,8 @@ Set `"loglevel": "debug"` in your platform config and reproduce or wait for the 
 |--------|-------|-------------|
 | `WebSocket error: ... 502` | Homebridge log (`error`) | Visible at default log level |
 | `Health: ... err N` | Diagnostics heartbeat (`diagnosticsInterval` > 0) | Aggregate REST failures per interval |
-| `Polling skipped for ...` | Homebridge log (`debug` only) | Per-device REST failure detail |
+| `Could not read the device list ...` | Homebridge log (`debug`; `warn` after 3 polls in a row) | Per-residence poll failure detail |
+| `Polling skipped for ...` | Homebridge log (`debug` only) | Failure detail for a device read on its own |
 
 Enable `"diagnosticsInterval": 300` (or similar) plus optional `"structuredLogs": true` for periodic health snapshots without exposing data in HomeKit. See [README-DETAILED.md](README-DETAILED.md#diagnostics-optional) for field definitions.
 
