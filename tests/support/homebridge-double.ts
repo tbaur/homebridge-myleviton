@@ -22,6 +22,8 @@ type Props = { minValue?: number; maxValue?: number; minStep?: number }
 export class FakeCharacteristic extends EventEmitter {
   value: unknown
   props: Props
+  /** Every value the plugin pushed with updateValue, oldest first: what HomeKit was shown. */
+  readonly history: unknown[] = []
 
   constructor(readonly kind: string, initial: unknown, props: Props = {}) {
     super()
@@ -31,6 +33,7 @@ export class FakeCharacteristic extends EventEmitter {
 
   updateValue(value: unknown): this {
     this.value = value
+    this.history.push(value)
     return this
   }
 

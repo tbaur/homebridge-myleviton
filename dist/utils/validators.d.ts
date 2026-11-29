@@ -45,6 +45,24 @@ export declare function validateBrightness(brightness: unknown): number;
  * non-finite reading falls back to the low bound rather than reaching HomeKit.
  */
 export declare function clampLevel(value: unknown, min: number, max: number): number;
+/** Device state read from a Leviton status answer, with only the values that are valid. */
+export interface DeviceStateRead {
+    power?: PowerState;
+    brightness?: number;
+    minLevel?: number;
+    maxLevel?: number;
+    occupancy?: boolean;
+    motion?: boolean;
+}
+/**
+ * Reads the state fields of a Leviton status answer (REST), keeping only
+ * well-formed values, as the WebSocket path does for pushes. `invalid` names
+ * the fields that were present but not usable.
+ */
+export declare function readDeviceState(raw: unknown): {
+    state: DeviceStateRead;
+    invalid: string[];
+};
 /**
  * Parse a Leviton ISO timestamp such as `lastUpdated` into epoch milliseconds.
  * Anything that is not a string holding a valid date returns `undefined`.

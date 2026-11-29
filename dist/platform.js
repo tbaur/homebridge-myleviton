@@ -108,14 +108,18 @@ const CHANGE_REASON_COMMAND = 3;
 // Larger gaps between Leviton's lastUpdated and arrival mean a replayed or
 // clock-skewed message, so no delivery time is shown.
 const MAX_DELIVERY_MS = 60_000;
-// Leviton's REST API can return a device's old state for about 30s after a
-// change at the switch or in the app, with nothing in the response to show it.
-// For this long after a WebSocket update, a status read that disagrees with it
-// is treated as stale.
+// Leviton's single-device status read can return a device's old state for about
+// 30 s after a change, with a timestamp that does not show it. For this long
+// after a WebSocket update or a confirmed HomeKit write, a status read that
+// disagrees with it is treated as stale (and the device is read again once the
+// window ends).
 const PUSH_TRUST_WINDOW_MS = 60_000;
 // While the WebSocket is connected it delivers changes, so status reads only
 // need to catch the rare missed message.
 const DEFAULT_CONNECTED_POLL_INTERVAL_SEC = 120;
+// The connectivity sensor (and the cloud-offline signal) treat the cloud as
+// reachable for at most this long after the last successful device request.
+const MAX_REACHABILITY_WINDOW_SEC = 240;
 const CHANGE_SOURCE_LABELS = {
     atSwitch: 'At switch',
     switchCommand: 'Switch applied command',
@@ -246,10 +250,17 @@ class LevitonDecoraSmartPlatform {
     activeWriteAbort = new Map();
     // The latest started write per device id, until it finishes
     runningWrites = new Map();
+    // What the in-flight write per device sends, so a newer write can carry it on.
+    activeWriteStates = new Map();
+    // What a failed write asked for, per device, until the re-read after it.
+    failedWriteTargets = new Map();
+    // One re-read per device just after the trust window ends, when a read was dropped.
+    trustExpiryReads = new Map();
     // Pending re-reads after failed writes, keyed by device id
     writeRecheckTimers = new Map();
-    // Latest WebSocket state per device and when it arrived. A status read that
-    // disagrees with it inside PUSH_TRUST_WINDOW_MS is dropped as stale.
+    // Latest trusted state per device (from a WebSocket update or a confirmed
+    // HomeKit write) and when it was recorded. A status read that disagrees with
+    // it inside PUSH_TRUST_WINDOW_MS is dropped as stale.
     lastPushes = new Map();
     lastPollCycleStartedAt = 0;
     // Cached accessories kept although an incomplete discovery did not list them,
@@ -678,6 +689,22 @@ class LevitonDecoraSmartPlatform {
         return { devices, residenceId, isComplete: incomplete.length === 0, incompleteReasons: incomplete };
     }
     /**
+     * Records the latest known state of a device (from a WebSocket update or a
+     * confirmed HomeKit write). For {@link PUSH_TRUST_WINDOW_MS} afterwards, a
+     * status read that disagrees with it is treated as stale.
+     */
+    recordTrustedState(deviceId, state) {
+        const now = Date.now();
+        const previous = this.lastPushes.get(deviceId);
+        // Only a value that is itself still trusted is carried over.
+        const fresh = previous !== undefined && now - previous.at <= PUSH_TRUST_WINDOW_MS ? previous : undefined;
+        this.lastPushes.set(deviceId, {
+            at: now,
+            power: state.power ?? fresh?.power,
+            brightness: state.brightness ?? fresh?.brightness,
+        });
+    }
+    /**
      * Handles WebSocket update messages
      */
     handleWebSocketUpdate(payload) {
@@ -687,12 +714,7 @@ class LevitonDecoraSmartPlatform {
         }
         const deviceId = String(payload.id);
         const receivedAt = Date.now();
-        const previous = this.lastPushes.get(deviceId);
-        this.lastPushes.set(deviceId, {
-            at: receivedAt,
-            power: payload.power ?? previous?.power,
-            brightness: payload.brightness ?? previous?.brightness,
-        });
+        this.recordTrustedState(deviceId, payload);
         const source = this.classifyPush(deviceId, payload, receivedAt);
         const delivery = payload.lastUpdated === undefined ? undefined : receivedAt - payload.lastUpdated;
         const timing = delivery !== undefined && delivery >= 0 && delivery <= MAX_DELIVERY_MS
@@ -1375,28 +1397,42 @@ class LevitonDecoraSmartPlatform {
             return fallbackStatus ?? { power: POWER_OFF, brightness: 0, minLevel: 1, maxLevel: 100 };
         }
         try {
-            const status = await this.withTokenRetry(async () => {
+            const raw = await this.withTokenRetry(async () => {
                 const token = await this.ensureValidToken();
                 return this.client.getDeviceStatus(device.id, token);
             });
+            this.noteDeviceRequestSucceeded();
+            const { state, invalid } = (0, validators_1.readDeviceState)(raw);
+            if (invalid.includes('power')) {
+                throw new Error(`Leviton's status had a power that is not valid`);
+            }
+            if (state.power === undefined) {
+                this.log.debug(`Leviton's status for ${device.name} had no power; keeping the last known state`);
+                return this.statusFallback(device, fallbackStatus);
+            }
+            const status = { ...state, power: state.power };
             this.devicePersistence.updateFromStatus(device.id, status);
             return status;
         }
         catch (err) {
             this.log.error(`Failed to get status for ${device.name}: ${(0, sanitizers_1.sanitizeError)(err)}`);
-            if (fallbackStatus) {
-                return fallbackStatus;
-            }
-            const cachedStatus = this.devicePersistence.getCachedStatus(device.id);
-            if (cachedStatus) {
-                return {
-                    minLevel: 1,
-                    maxLevel: 100,
-                    ...cachedStatus,
-                };
-            }
-            return { power: POWER_OFF, brightness: 0, minLevel: 1, maxLevel: 100 };
+            return this.statusFallback(device, fallbackStatus);
         }
+    }
+    /** The last known state when a status read failed or had nothing usable. */
+    statusFallback(device, fallbackStatus) {
+        if (fallbackStatus) {
+            return fallbackStatus;
+        }
+        const cachedStatus = this.devicePersistence.getCachedStatus(device.id);
+        if (cachedStatus) {
+            return {
+                minLevel: 1,
+                maxLevel: 100,
+                ...cachedStatus,
+            };
+        }
+        return { power: POWER_OFF, brightness: 0, minLevel: 1, maxLevel: 100 };
     }
     /**
      * Captures the current HomeKit state before reconfiguring a cached accessory.
@@ -1606,7 +1642,7 @@ class LevitonDecoraSmartPlatform {
      * none is waiting. The returned promise settles once the request finishes.
      */
     queueDeviceWrite(device, change, callback) {
-        const pending = this.pendingWrites.get(device.id) ?? this.startPendingWrite(device);
+        const pending = this.pendingWrites.get(String(device.id)) ?? this.startPendingWrite(device);
         if (change.power !== undefined) {
             pending.power = change.power;
         }
@@ -1619,7 +1655,7 @@ class LevitonDecoraSmartPlatform {
     startPendingWrite(device) {
         // Counted as running from now, so a status read inside the window is not
         // reported as an external change.
-        this.inFlightHomeKitWrites.set(device.id, (this.inFlightHomeKitWrites.get(device.id) ?? 0) + 1);
+        this.inFlightHomeKitWrites.set(String(device.id), (this.inFlightHomeKitWrites.get(String(device.id)) ?? 0) + 1);
         let settle = () => { };
         const settled = new Promise(resolve => { settle = resolve; });
         const pending = {
@@ -1627,11 +1663,11 @@ class LevitonDecoraSmartPlatform {
             settled,
             settle,
             timer: setTimeout(() => {
-                this.pendingWrites.delete(device.id);
+                this.pendingWrites.delete(String(device.id));
                 void this.runDeviceWrite(device, pending).finally(settle);
             }, WRITE_COALESCE_MS),
         };
-        this.pendingWrites.set(device.id, pending);
+        this.pendingWrites.set(String(device.id), pending);
         return pending;
     }
     /**
@@ -1641,16 +1677,18 @@ class LevitonDecoraSmartPlatform {
      * schedules a re-read of the device.
      */
     async runDeviceWrite(device, write) {
-        const generation = (this.writeGeneration.get(device.id) ?? 0) + 1;
-        this.writeGeneration.set(device.id, generation);
+        const key = String(device.id);
+        const generation = (this.writeGeneration.get(key) ?? 0) + 1;
+        this.writeGeneration.set(key, generation);
         const running = { replaced: [] };
-        const previous = this.runningWrites.get(device.id);
+        const previous = this.runningWrites.get(key);
         if (previous) {
             previous.replacedBy = running;
         }
-        this.runningWrites.set(device.id, running);
+        this.runningWrites.set(key, running);
         // Stop any earlier write for this device so its retries cannot undo this one.
-        const previousAbort = this.activeWriteAbort.get(device.id);
+        const previousAbort = this.activeWriteAbort.get(key);
+        const replaced = previousAbort && !previousAbort.signal.aborted ? this.activeWriteStates.get(key) : undefined;
         if (previousAbort && !previousAbort.signal.aborted) {
             previousAbort.abort(new Error(WRITE_SUPERSEDED_MESSAGE));
         }
@@ -1661,6 +1699,16 @@ class LevitonDecoraSmartPlatform {
         // A level would turn the light back on, so OFF goes alone.
         if (write.level !== undefined && write.power !== POWER_OFF) {
             state.brightness = write.level;
+        }
+        // The replaced write gets this write's outcome, so whatever it set that
+        // this one does not change is sent again here.
+        if (replaced) {
+            if (state.brightness === undefined && replaced.brightness !== undefined && state.power !== POWER_OFF) {
+                state.brightness = replaced.brightness;
+            }
+            if (state.power === undefined && replaced.power !== undefined && !(replaced.power === POWER_OFF && state.brightness !== undefined)) {
+                state.power = replaced.power;
+            }
         }
         const label = [state.power, state.brightness === undefined ? undefined : `${state.brightness}%`]
             .filter(Boolean)
@@ -1683,7 +1731,7 @@ class LevitonDecoraSmartPlatform {
                 }
             }
         };
-        const isCurrent = () => this.writeGeneration.get(device.id) === generation;
+        const isCurrent = () => this.writeGeneration.get(String(device.id)) === generation;
         const startTime = Date.now();
         this.pruneRecentHomeKitCommands();
         this.diagnostics.command();
@@ -1698,9 +1746,18 @@ class LevitonDecoraSmartPlatform {
                 });
             }), controller => {
                 writeController = controller;
-                this.activeWriteAbort.set(device.id, controller);
+                this.activeWriteAbort.set(key, controller);
+                this.activeWriteStates.set(key, state);
             });
             const latency = Date.now() - startTime;
+            this.noteDeviceRequestSucceeded();
+            // Leviton confirmed it, so a status read that disagrees soon after is stale.
+            // A level sent without power turns the light on.
+            this.recordTrustedState(String(device.id), {
+                ...state,
+                power: state.power ?? (state.brightness !== undefined && state.brightness > 0 ? POWER_ON : undefined),
+            });
+            this.failedWriteTargets.delete(key);
             this.log.info(`${device.name}: ${label} (HomeKit | Round trip: ${latency}ms)`, {
                 deviceId: device.id,
                 operation,
@@ -1725,16 +1782,20 @@ class LevitonDecoraSmartPlatform {
                 operation,
             });
             answer(new Error(message));
+            // Leviton may have applied it anyway; the re-read accepts a status that
+            // matches it, even against a trusted earlier state.
+            this.failedWriteTargets.set(key, state);
             this.scheduleWriteFailureRecheck(device);
         }
         finally {
-            if (writeController && this.activeWriteAbort.get(device.id) === writeController) {
-                this.activeWriteAbort.delete(device.id);
+            if (writeController && this.activeWriteAbort.get(key) === writeController) {
+                this.activeWriteAbort.delete(key);
+                this.activeWriteStates.delete(key);
             }
-            if (this.runningWrites.get(device.id) === running) {
-                this.runningWrites.delete(device.id);
+            if (this.runningWrites.get(key) === running) {
+                this.runningWrites.delete(key);
             }
-            this.finishHomeKitWrite(device.id);
+            this.finishHomeKitWrite(key);
         }
     }
     /**
@@ -1845,17 +1906,17 @@ class LevitonDecoraSmartPlatform {
         if (this.isShuttingDown || !this.currentLoginResponse) {
             return;
         }
-        const existing = this.writeRecheckTimers.get(device.id);
+        const existing = this.writeRecheckTimers.get(String(device.id));
         if (existing) {
             clearTimeout(existing);
         }
         const timer = setTimeout(() => {
-            this.writeRecheckTimers.delete(device.id);
+            this.writeRecheckTimers.delete(String(device.id));
             this.fetchAndApplyDeviceStatus(device).catch(err => {
                 this.log.debug(`Re-read after failed write skipped for ${device.name}: ${(0, sanitizers_1.sanitizeError)(err)}`);
             });
         }, WRITE_FAILURE_RECHECK_MS);
-        this.writeRecheckTimers.set(device.id, timer);
+        this.writeRecheckTimers.set(String(device.id), timer);
     }
     /**
      * Resolves once there is a session. A write that arrives before the first
@@ -2089,23 +2150,49 @@ class LevitonDecoraSmartPlatform {
     async fetchAndApplyDeviceStatus(device) {
         const requestedAt = Date.now();
         // Fetch actual device status from API (bypass getStatus to avoid fallback values)
-        const status = await this.withTokenRetry(async () => {
+        const raw = await this.withTokenRetry(async () => {
             const token = await this.ensureValidToken();
             return this.client.getDeviceStatus(device.id, token);
         });
         const roundTrip = Date.now() - requestedAt;
-        if (this.isStaleStatus(device.id, requestedAt, status)) {
-            this.log.debug(`Ignored status read for ${device.name}: it disagrees with a recent WebSocket update`);
+        this.noteDeviceRequestSucceeded();
+        const { state, invalid } = (0, validators_1.readDeviceState)(raw);
+        if (invalid.length > 0) {
+            this.log.debug(`Ignored a power or level that is not valid in the status read for ${device.name}: ${invalid.join(', ')}`);
+        }
+        // A HomeKit write that is waiting or running is newer than any read.
+        if ((this.inFlightHomeKitWrites.get(String(device.id)) ?? 0) > 0) {
+            this.log.debug(`Ignored status read for ${device.name}: a HomeKit write to it is running`);
+            return;
+        }
+        // A failed write that Leviton applied after all: the read shows what it asked for.
+        const failedTarget = this.failedWriteTargets.get(String(device.id));
+        if (failedTarget) {
+            this.failedWriteTargets.delete(String(device.id));
+            const matches = (failedTarget.power === undefined || state.power === failedTarget.power)
+                && (failedTarget.brightness === undefined || state.brightness === failedTarget.brightness);
+            if (matches) {
+                this.recordTrustedState(String(device.id), state);
+                this.applyDeviceUpdate({ id: device.id, power: state.power, brightness: state.brightness, occupancy: state.occupancy, motion: state.motion }, { source: 'pluginPoll', timing: `Round trip: ${roundTrip}ms` });
+                return;
+            }
+        }
+        const staleness = this.isStaleStatus(device.id, requestedAt, state);
+        if (staleness !== 'fresh') {
+            this.log.debug(`Ignored status read for ${device.name}: it disagrees with a recent WebSocket update or HomeKit write`);
+            if (staleness === 'disagrees') {
+                this.scheduleTrustExpiryRead(device);
+            }
             return;
         }
         // Include motion/occupancy so motion sensors stay current via polling when
         // the WebSocket push channel is unavailable.
         this.applyDeviceUpdate({
             id: device.id,
-            power: status.power,
-            brightness: status.brightness,
-            occupancy: status.occupancy,
-            motion: status.motion,
+            power: state.power,
+            brightness: state.brightness,
+            occupancy: state.occupancy,
+            motion: state.motion,
         }, { source: 'pluginPoll', timing: `Round trip: ${roundTrip}ms` });
     }
     /**
@@ -2114,19 +2201,40 @@ class LevitonDecoraSmartPlatform {
      * {@link PUSH_TRUST_WINDOW_MS} before the read and the read disagrees with it.
      */
     isStaleStatus(deviceId, requestedAt, status) {
-        const push = this.lastPushes.get(deviceId);
+        const push = this.lastPushes.get(String(deviceId));
         if (!push) {
-            return false;
+            return 'fresh';
         }
         if (push.at >= requestedAt) {
-            return true;
+            return 'overtaken';
         }
         if (requestedAt - push.at > PUSH_TRUST_WINDOW_MS) {
-            return false;
+            return 'fresh';
         }
         const powerDiffers = push.power !== undefined && status.power !== undefined && status.power !== push.power;
         const levelDiffers = push.brightness !== undefined && status.brightness !== undefined && status.brightness !== push.brightness;
-        return powerDiffers || levelDiffers;
+        return powerDiffers || levelDiffers ? 'disagrees' : 'fresh';
+    }
+    /**
+     * Reads the device once more just after its trust window ends. A read that
+     * disagreed inside the window might have been a real change whose push was
+     * missed; this read shows it at most about a minute late, whatever the poll
+     * interval is.
+     */
+    scheduleTrustExpiryRead(device) {
+        const key = String(device.id);
+        const trusted = this.lastPushes.get(key);
+        if (this.isShuttingDown || !trusted || this.trustExpiryReads.has(key)) {
+            return;
+        }
+        const delay = Math.max(0, trusted.at + PUSH_TRUST_WINDOW_MS + 1000 - Date.now());
+        const timer = setTimeout(() => {
+            this.trustExpiryReads.delete(key);
+            this.fetchAndApplyDeviceStatus(device).catch(err => {
+                this.log.debug(`Re-read after the trust window skipped for ${device.name}: ${(0, sanitizers_1.sanitizeError)(err)}`);
+            });
+        }, delay);
+        this.trustExpiryReads.set(key, timer);
     }
     /**
      * Polls all devices for updates
@@ -2198,18 +2306,34 @@ class LevitonDecoraSmartPlatform {
     }
     /**
      * Combines WebSocket push and REST poll signals for the connectivity sensor.
-     * Online when WS is connected or a poll succeeded within two poll intervals.
+     * Online when the WebSocket is connected or a device request succeeded
+     * within {@link reachabilityWindowMs}.
      */
     recomputeCloudConnectivity(restReachable) {
         if (restReachable === true) {
             this.lastRestReachabilityAt = Date.now();
         }
-        const pollWindowMs = this.pollingCadenceSeconds() * 1000 * 2;
+        const pollWindowMs = this.reachabilityWindowMs();
         const restFresh = this.lastRestReachabilityAt !== null &&
             Date.now() - this.lastRestReachabilityAt <= pollWindowMs;
         const isOnline = this.wsPushConnected || restFresh;
         this.updateConnectivity(isOnline);
         this.signals?.setCloudReachable(isOnline);
+    }
+    /**
+     * How long one successful device request keeps the cloud counted as
+     * reachable. A WebSocket drop switches polling to the short interval at once,
+     * so a window based on that alone would flip the sensor offline and back on
+     * almost every brief reconnect. It is capped so a real outage still shows
+     * within minutes, but never shorter than two polls while the WebSocket is down.
+     */
+    reachabilityWindowMs() {
+        const connected = Math.min(this.connectedPollSeconds() * 2, MAX_REACHABILITY_WINDOW_SEC);
+        return Math.max(this.disconnectedPollSeconds() * 2, connected) * 1000;
+    }
+    /** Records that a request reading or controlling a device succeeded. */
+    noteDeviceRequestSucceeded() {
+        this.lastRestReachabilityAt = Date.now();
     }
     /**
      * Proves REST reachability when there are no device poll targets (e.g. all
@@ -2238,13 +2362,14 @@ class LevitonDecoraSmartPlatform {
      * that write is not reported as an external change.
      */
     hasRecentHomeKitCommand(deviceId) {
-        if (!deviceId) {
+        if (deviceId === undefined || deviceId === '') {
             return false;
         }
-        if ((this.inFlightHomeKitWrites.get(deviceId) ?? 0) > 0) {
+        const key = String(deviceId);
+        if ((this.inFlightHomeKitWrites.get(key) ?? 0) > 0) {
             return true;
         }
-        const lastCommandTime = this.recentHomeKitCommands.get(deviceId);
+        const lastCommandTime = this.recentHomeKitCommands.get(key);
         return lastCommandTime !== undefined && Date.now() - lastCommandTime < HOMEKIT_ECHO_WINDOW_MS;
     }
     /**
@@ -2334,6 +2459,10 @@ class LevitonDecoraSmartPlatform {
             clearTimeout(timer);
         }
         this.writeRecheckTimers.clear();
+        for (const timer of this.trustExpiryReads.values()) {
+            clearTimeout(timer);
+        }
+        this.trustExpiryReads.clear();
         if (this.webSocket) {
             this.webSocket.close();
             this.webSocket = null;

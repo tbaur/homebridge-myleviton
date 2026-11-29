@@ -86,8 +86,8 @@ describe('platform against the fake Leviton server', () => {
     delete process.env.TEST_LEVITON_WS
   })
 
-  async function startPlatform(): Promise<LevitonDecoraSmartPlatform> {
-    const platform = new LevitonDecoraSmartPlatform(homebridge.log, CONFIG, homebridge.api)
+  async function startPlatform(config: LevitonConfig = CONFIG): Promise<LevitonDecoraSmartPlatform> {
+    const platform = new LevitonDecoraSmartPlatform(homebridge.log, config, homebridge.api)
     await homebridge.launch()
     await waitFor(() => fake.subscriptions.size === fake.devices.size, 'WebSocket subscriptions')
     return platform
@@ -815,6 +815,145 @@ describe('platform against the fake Leviton server', () => {
       await expect(first).resolves.toBeUndefined()
       expect(zoneTwoOn().value).toBe(true)
       expect(fake.devices.get(1002)?.power).toBe('ON')
+    })
+  })
+
+  describe('status reads that disagree with what HomeKit already knows', () => {
+    // Debug logging, so an ignored read shows in the log and a test can wait for it.
+    const DEBUG: LevitonConfig = { ...CONFIG, loglevel: 'debug' }
+
+    function onOf(name: string, kind: 'Lightbulb' | 'Switch') {
+      return serviceOf(homebridge.accessories, name, kind).getCharacteristic(fakeHap.Characteristic.On)
+    }
+
+    function staleRead(deviceId: number, change: Record<string, unknown>): void {
+      const body = JSON.stringify({ ...fake.devices.get(deviceId), ...change })
+      fake.failNext('deviceStatus', { status: 200, body, path: `/api/IotSwitches/${deviceId}` })
+    }
+
+    function ignored(name: string): boolean {
+      return logged('info', `Ignored status read for ${name}`)
+    }
+
+    it('ignores a read that disagrees with a recent WebSocket update (numeric device ids)', async () => {
+      await startPlatform(DEBUG)
+      const on = onOf('Zone One', 'Lightbulb')
+      fake.push(1001, { power: 'OFF', rssi: -60, chgReason: 1 })
+      await waitFor(() => on.value === false, 'the push')
+      staleRead(1001, { power: 'ON' })
+
+      fake.dropSockets()
+      await waitFor(() => on.value === true || ignored('Zone One'), 'the resync read to be handled')
+
+      expect(on.value).toBe(false)
+    })
+
+    it('ignores a read that disagrees with a HomeKit write while the WebSocket shows nothing', async () => {
+      await startPlatform(DEBUG)
+      fake.echoWrites = false
+      const on = onOf('Zone Two', 'Switch')
+      await homekitWrite(on, true)
+      staleRead(1002, { power: 'OFF' })
+
+      fake.dropSockets()
+      await waitFor(() => on.value === false || ignored('Zone Two'), 'the resync read to be handled')
+
+      expect(on.value).toBe(true)
+    })
+
+    it('ignores a read that arrives while a HomeKit write is still running', async () => {
+      await startPlatform(DEBUG)
+      fake.echoWrites = false
+      const on = onOf('Zone Two', 'Switch')
+      fake.failNext('setDevice', { delayMs: 3000, passThrough: true })
+      staleRead(1002, { power: 'OFF' })
+
+      const shownBefore = on.history.length
+      const write = homekitWrite(on, true)
+      await waitFor(() => fake.count('setDevice') === 1, 'the write to reach Leviton')
+      fake.dropSockets()
+      await waitFor(
+        () => on.history.slice(shownBefore).includes(false) || logged('info', 'Zone Two: a HomeKit write to it is running'),
+        'the resync read to be handled',
+      )
+      await write
+
+      // HomeKit was never shown the old state while the write ran.
+      expect(on.history.slice(shownBefore)).not.toContain(false)
+      expect(on.value).toBe(true)
+    })
+
+    it('does not apply a power or level that is not valid', async () => {
+      await startPlatform(DEBUG)
+      const light = serviceOf(homebridge.accessories, 'Zone One', 'Lightbulb')
+      // A push with no power or level still clears the client's short status cache.
+      fake.push(1001, { occupancy: false })
+      await waitFor(() => logged('info', 'WebSocket: Zone One'), 'the push')
+      staleRead(1001, { power: null, brightness: 'bright' })
+      const on = light.getCharacteristic(fakeHap.Characteristic.On)
+
+      fake.dropSockets()
+      await waitFor(() => on.value === false || logged('info', 'Ignored a power or level that is not valid'), 'the resync read to be handled')
+
+      expect(on.value).toBe(true)
+      expect(light.getCharacteristic(fakeHap.Characteristic.Brightness).value).toBe(40)
+    })
+
+    it('carries the level of a write that a newer command replaced', async () => {
+      await startPlatform(DEBUG)
+      const light = serviceOf(homebridge.accessories, 'Zone One', 'Lightbulb')
+      fake.failNext('setDevice', { delayMs: 2000, passThrough: true })
+
+      const level = homekitWrite(light.getCharacteristic(fakeHap.Characteristic.Brightness), 30)
+      await waitFor(() => fake.count('setDevice') === 1, 'the level write to reach Leviton')
+      await homekitWrite(light.getCharacteristic(fakeHap.Characteristic.On), true)
+      await level
+
+      const writes = fake.requests.filter(request => request.route === 'setDevice')
+      expect(writes[writes.length - 1].body).toEqual({ power: 'ON', brightness: 30 })
+    })
+
+    it('sends OFF alone when it replaces a running level write', async () => {
+      await startPlatform(DEBUG)
+      const light = serviceOf(homebridge.accessories, 'Zone One', 'Lightbulb')
+      fake.failNext('setDevice', { delayMs: 2000, passThrough: true })
+
+      const level = homekitWrite(light.getCharacteristic(fakeHap.Characteristic.Brightness), 30)
+      await waitFor(() => fake.count('setDevice') === 1, 'the level write to reach Leviton')
+      await homekitWrite(light.getCharacteristic(fakeHap.Characteristic.On), false)
+      await level
+
+      const writes = fake.requests.filter(request => request.route === 'setDevice')
+      expect(writes[writes.length - 1].body).toEqual({ power: 'OFF' })
+    })
+
+    it('does not carry OFF into a level write that replaces it', async () => {
+      await startPlatform(DEBUG)
+      const light = serviceOf(homebridge.accessories, 'Zone One', 'Lightbulb')
+      fake.failNext('setDevice', { delayMs: 2000, passThrough: true })
+
+      const off = homekitWrite(light.getCharacteristic(fakeHap.Characteristic.On), false)
+      await waitFor(() => fake.count('setDevice') === 1, 'the OFF write to reach Leviton')
+      await homekitWrite(light.getCharacteristic(fakeHap.Characteristic.Brightness), 30)
+      await off
+
+      const writes = fake.requests.filter(request => request.route === 'setDevice')
+      expect(writes[writes.length - 1].body).toEqual({ brightness: 30 })
+    })
+
+    it('accepts the re-read after a failed write that Leviton applied anyway', async () => {
+      await startPlatform(DEBUG)
+      fake.echoWrites = false
+      const on = onOf('Zone Two', 'Switch')
+      await homekitWrite(on, true)
+      // The OFF request fails at the load balancer every time, but the switch turned off.
+      fake.failNext('setDevice', { status: 502 }, 3)
+      fake.setDeviceState(1002, { power: 'OFF' })
+
+      await expect(homekitWrite(on, false)).rejects.toBe(HAP_STATUS.SERVICE_COMMUNICATION_FAILURE)
+      expect(on.value).toBe(true)
+
+      await waitFor(() => on.value === false, 'the re-read 3 s after the failure', 8000)
     })
   })
 })
