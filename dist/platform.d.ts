@@ -24,7 +24,13 @@ export declare class LevitonDecoraSmartPlatform {
     private signInStoppedReason;
     private tokenExpiresAt;
     private tokenRefreshPromise;
-    private lastRefreshFailureAt;
+    private lastSignInAt;
+    private signInFailure;
+    private signInRetryMs;
+    private signInRetryTimer;
+    private readonly refusedDeviceIds;
+    private isInitializing;
+    private isAccountAccessRefused;
     private webSocket;
     private pollingInterval;
     private isPolling;
@@ -371,12 +377,31 @@ export declare class LevitonDecoraSmartPlatform {
      * Check if the token is close to expiring
      */
     private isTokenExpiringSoon;
+    /** The current token, until it expires. */
+    private usableToken;
     /**
-     * Retry once on authentication errors
+     * Runs `operation` with the current token. If Leviton refuses it, signs in
+     * again once and retries, unless a newer token is already in use (then that
+     * one is used) or `deviceId` was refused even with a fresh token before.
      */
     private withTokenRetry;
+    /** The error for any request that needs a token while sign-in fails. */
+    private signInFailureError;
+    private describeRetry;
     /**
-     * Ensures a valid token is available
+     * A sign-in failed. Sign-in is tried again on a growing interval instead of
+     * on every poll and write: from 1 minute up to 30 when Leviton rejected the
+     * password, from 15 seconds up to 5 minutes for any other failure. Requests
+     * keep using the current token until it expires, and Leviton accepts or
+     * refuses each one; with no token left, they fail at once.
+     */
+    private enterSignInFailed;
+    private leaveSignInFailed;
+    private scheduleSignInRetry;
+    /**
+     * Returns a token for a request: the current one until it expires, whether
+     * or not a sign-in has failed since. Leviton accepts or refuses each request.
+     * With no token left while sign-in fails, the request fails at once.
      */
     private ensureValidToken;
     /**
@@ -385,7 +410,8 @@ export declare class LevitonDecoraSmartPlatform {
      */
     private signIn;
     /**
-     * Refreshes the authentication token
+     * Signs in again for a new token. While sign-in fails, only the retry timer
+     * (`fromRetry`) signs in; anything else gets the failure at once.
      */
     private refreshToken;
     /**
@@ -474,6 +500,12 @@ export declare class LevitonDecoraSmartPlatform {
      * was throttled client-side (HTTP 429 from the rate limiter).
      */
     private recordThrottleIfRateLimited;
+    /**
+     * The WebSocket answered the challenge twice in a row and Leviton never said
+     * ready, which is how it treats a token it no longer accepts. Sign in again,
+     * unless a sign-in just happened (then the token is not the problem).
+     */
+    private handleWsTokenRejected;
     /**
      * Handles WebSocket connection-state changes: drives the connectivity sensor
      * and counts reconnections (a recovery after a prior disconnect) for diagnostics.

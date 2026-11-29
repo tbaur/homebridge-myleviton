@@ -189,6 +189,12 @@ export class FakeLeviton {
   upgradeAttempts = 0
   /** When true, a HomeKit write is followed by the switch's own report to subscribed sockets. */
   echoWrites = true
+  /** The account password Leviton accepts. Change it to simulate a password change. */
+  password = FAKE_PASSWORD
+  /** Tokens the socket goes silent on (REST still accepts them). */
+  readonly silentSocketTokens = new Set<string>()
+  /** The most recently issued token. */
+  latestToken = ''
 
   private readonly server: http.Server
   private readonly wss = new WebSocketServer({ noServer: true })
@@ -406,12 +412,13 @@ export class FakeLeviton {
       const credentials = (body ?? {}) as { email?: unknown; password?: unknown }
       // Leviton's sign-in is not case-sensitive for the email.
       const emailMatches = typeof credentials.email === 'string' && credentials.email.toLowerCase() === FAKE_EMAIL
-      if (!emailMatches || credentials.password !== FAKE_PASSWORD) {
+      if (!emailMatches || credentials.password !== this.password) {
         this.sendJson(res, 401, { error: { statusCode: 401, name: 'Error', message: 'login failed', code: 'LOGIN_FAILED' } })
         return
       }
       const id = `test-token-${++this.tokenCount}-0000000000000000000000000000`
       this.tokens.add(id)
+      this.latestToken = id
       this.sendJson(res, 200, {
         id,
         ttl: 5184000,
@@ -564,7 +571,7 @@ export class FakeLeviton {
       }
       if (message.token !== undefined) {
         // Measured behavior: a bad token gets no answer at all.
-        if (typeof message.token?.id === 'string' && this.tokens.has(message.token.id)) {
+        if (typeof message.token?.id === 'string' && this.tokens.has(message.token.id) && !this.silentSocketTokens.has(message.token.id)) {
           this.socketSubscriptions.set(ws, new Set())
           ws.send(JSON.stringify({ type: 'status', status: 'ready' }))
         }

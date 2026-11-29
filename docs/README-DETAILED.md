@@ -263,7 +263,7 @@ How the signals behave:
 
 - While `auth-failed` is active, `cloud-offline` stays off, so one cause sends one page. Neither signal needs the HomeKit connectivity sensor.
 - `cloud-offline` uses the same online/offline check as the connectivity sensor, but it turns on only after that check has reported offline for 5 minutes in a row. homebridge-pagerduty has no delay of its own, so this keeps short Leviton outages from paging anyone. It clears as soon as the cloud is reachable again. The 5 minutes start at launch, so a Homebridge start during an outage also pages. A sign-in that works does not stop the clock. If the plugin signs in but still cannot load your devices, it pages.
-- `auth-failed` turns on when Leviton answers a sign-in with 401 or 403, or with an unusable login response. At startup it also turns on for a 401 or 403 from any discovery request. In both startup cases the plugin stops and does not retry, so the signal stays on until the account is fixed and Homebridge restarts. A network failure or the plugin's own refresh cooldown does not count. It clears after the next successful sign-in.
+- `auth-failed` turns on when Leviton answers a sign-in with 401 or 403, or with an unusable login response. At startup it also turns on for a 401 or 403 from any discovery request. After a rejected sign-in the plugin tries to sign in again after 1 minute, then twice as long each time, up to every 30 minutes, so Leviton does not see repeated failed sign-ins. After a 401 or 403 from discovery, startup is retried like any other failure, and `auth-failed` stays on until the account loads. A sign-in that fails any other way (timeout, network error, 5xx) does not count; sign-in is tried again after 15 seconds, then twice as long each time, up to every 5 minutes. After any failed sign-in, the plugin keeps sending requests with its current token until it expires (tokens last 60 days), and Leviton accepts or refuses each one; a refused request fails (No Response). If the WebSocket stops accepting the token, it pauses until a sign-in works. It clears after the next successful sign-in.
 - Both signals are written once their state is known, and again whenever it changes. Shutdown never clears them; the next startup writes the current state.
 - At startup the plugin logs one line, `homebridge-pagerduty support is enabled (cloud-offline, auth-failed)`, after it starts and before it connects. The line is logged once, including when sign-in then fails, and it is not logged when the setting is off.
 - The store needs `node:sqlite` (Node 22.13 or later). On an older Node the plugin logs one warning and keeps running without signals.
@@ -305,7 +305,7 @@ Health is `degraded` (otherwise `healthy`) if any of the following hold, and eac
 | `circuitBreakerOpen` | The API circuit breaker is open |
 | `webSocketDown` | The WebSocket has been disconnected for more than 60s |
 | `apiErrorRateHigh` | Recent API error rate exceeds 50% (with a minimum sample size) |
-| `tokenRefreshFailing` | A token refresh is currently in its failure cooldown |
+| `tokenRefreshFailing` | The last sign-in failed, and requests wait for the next attempt |
 
 #### JSON field groups
 
@@ -392,7 +392,13 @@ Debug logs show:
 3. Ensure devices are associated with your account
 4. Check for `excludedModels`/`excludedSerials` in config
 
-#### "Authentication failed"
+#### "Could not sign in to My Leviton"
+
+The sign-in failed without an answer about the password, for example a timeout, a network error or a 5xx from Leviton. The plugin keeps sending requests with its current token until it expires, and Leviton accepts or refuses each one. With no token (for example at startup), HomeKit changes fail at once (No Response) until the next attempt works. Sign-in is tried again after 15 seconds, then twice as long each time, up to every 5 minutes, and the log says `Sign-in to My Leviton works again` when it does. If this lasts, check the Homebridge host's internet connection and whether the My Leviton app works.
+
+#### "Leviton rejected the sign-in"
+
+While Leviton rejects the email and password, sign-in is tried again after 1 minute, then less often, up to every 30 minutes. The plugin keeps sending requests with its current token until it expires, and Leviton accepts or refuses each one. If Leviton no longer accepts the token, HomeKit changes fail (No Response) until the password in the plugin settings is fixed. If you changed the password in the My Leviton app, update it in the plugin settings and restart Homebridge. If the rejection was temporary on Leviton's side, the plugin recovers by itself at the next retry.
 
 1. Double-check email and password
 2. Try logging out/in on My Leviton app

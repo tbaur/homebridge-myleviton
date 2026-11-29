@@ -35,6 +35,12 @@ export interface WebSocketConfig {
      * Used to surface real-time connectivity (e.g. a HomeKit status sensor).
      */
     onConnectionChange?: (connected: boolean) => void;
+    /**
+     * Called when 2, 4, 8, 16... connections in a row answered the challenge but
+     * never got `ready`. Leviton goes silent on a token it no longer accepts
+     * instead of closing, so the owner should get a new token.
+     */
+    onTokenRejected?: () => void;
     /** Resolves every address of a host. Defaults to the system resolver. */
     resolveAll?: (host: string, options: LookupOptions) => Promise<LookupAddress[]>;
 }
@@ -75,6 +81,10 @@ export declare class LevitonWebSocket {
     private pingTimer;
     private handshakeTimer;
     private consecutiveAuthCloses;
+    /** Connections in a row that answered the challenge and never became ready. */
+    private consecutiveSilentHandshakes;
+    /** True once the current connection has answered the challenge. */
+    private challengeAnswered;
     /** Server address of the current connection, from the upgrade response. */
     private remoteAddress;
     private openedAt;
@@ -84,6 +94,8 @@ export declare class LevitonWebSocket {
     private connectionGeneration;
     private isConnecting;
     private isClosed;
+    /** Paused by the owner (for example while sign-in is rejected); forceReconnect resumes. */
+    private isPaused;
     /**
      * Create a new WebSocket connection
      *
@@ -109,6 +121,11 @@ export declare class LevitonWebSocket {
      * Used after token refresh so the socket does not keep stale credentials.
      */
     forceReconnect(): void;
+    /**
+     * Closes the connection and stops reconnecting until forceReconnect() runs.
+     * Used while the owner has no token Leviton accepts.
+     */
+    pause(): void;
     /**
      * Legacy method for compatibility - prefer updateLoginResponse
      * @deprecated Use updateLoginResponse instead

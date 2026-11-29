@@ -18,7 +18,8 @@ For configuration, diagnostics fields, and general troubleshooting, see [README-
 | Light turns back on after a paddle press | `Switch applied command` right after `At switch` | **Sometimes** — see [Light turns back on](#a-light-turns-back-on-after-you-turn-it-off-at-the-switch) |
 | Single REST error in diagnostics | `api ... err 1` with `health: healthy` | Usually **no** — see [Silent API errors](#silent-api-errors-in-diagnostics) |
 | Sustained cloud outage | `No Response` in Home, connectivity sensor open | **Yes** — investigate / open an issue |
-| Auth failure | `WebSocket auth failed` or repeated `Authentication failed` | **Yes** — check credentials |
+| Sign-in failure | `Could not sign in to My Leviton` | Usually **no** — retried after 15 seconds, up to every 5 minutes |
+| Auth failure | `Leviton rejected the sign-in` | **Yes** — check credentials |
 
 ---
 
@@ -99,6 +100,7 @@ These are also common on Leviton's endpoint and handled the same way (reconnect 
 | Connection timeout | `WebSocket connection timeout` | No response within `connectionTimeout` (default 10s); reconnect scheduled |
 | Never ready | `WebSocket opened but was not ready in time; reconnecting` | The socket opened but Leviton did not finish sign-in within `connectionTimeout`; reconnect scheduled |
 | Auth close | `WebSocket auth failed: 1008 ...; retrying in 60s` | Leviton refused the token on the socket. The plugin retries every 60s and reconnects right away after the next token refresh. Only the first one in a row is a warning |
+| Token not accepted | `WebSocket opened but was not ready in time` twice, then `WebSocket did not accept the token; signing in again` | Leviton goes silent on a token it no longer accepts instead of closing. After 2, 4, 8… such connections in a row the plugin signs in again, unless it signed in within the last 5 minutes |
 | Token refresh reconnect | `WebSocket authenticated and ready` with no close line before it | Deliberate reconnect after token refresh; not an outage |
 
 Ensure your network allows outbound **HTTPS/WSS** to `my.leviton.com` if disconnects are constant (not occasional).

@@ -76,14 +76,23 @@ class LevitonSignals {
         if (this.isClosed) {
             return;
         }
+        const wasRejected = this.isAuthRejected;
         this.isAuthRejected = isRejected;
         this.writer.write(exports.SIGNAL_AUTH_FAILED, { active: isRejected, severity: 'critical', summary: AUTH_FAILED_SUMMARY });
         if (isRejected) {
             this.setCloudReachable(true);
+            return;
         }
-        else {
-            this.writeCloudOffline();
+        if (wasRejected) {
+            // The cloud has not been proven reachable since the rejection, so the
+            // grace period starts again, as at launch: an offline state confirmed
+            // while sign-in was rejected must not page now, and an outage that
+            // continues must still page.
+            this.clearOfflineTimer();
+            this.isCloudOfflineConfirmed = false;
+            this.setCloudReachable(false);
         }
+        this.writeCloudOffline();
     }
     /** Stop the grace timer and close the store. Never clears a signal. */
     close() {
