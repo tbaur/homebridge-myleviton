@@ -32,9 +32,8 @@ This document is a **point-in-time assessment** after a distinguished/principal-
 | **WebSocket Reconnect** | ✅ | Exponential backoff (reset only after `ready`) + long-tail retry after max attempts; silent sockets are closed after two missed ping cycles; polls all devices on reconnect so changes made during the drop are not missed |
 | **HomeKit Writes** | ✅ | Bounded at 8s (under HAP's 9s timeout) so HomeKit always gets the real result; failed writes trigger a device re-read |
 | **Connectivity Sensor** | ✅ | Online when WS **or** recent REST poll succeeds |
-| **Polling** | ✅ | Polls every device on a fixed cadence (also a REST connectivity heartbeat); saves dimmer/fan level to persistence |
+| **Polling** | ✅ | Polls every device on a fixed cadence (also a REST connectivity heartbeat) |
 | **Diagnostics Gating** | ✅ | Starts only after successful discovery |
-| **Persistence** | ✅ | Load/save failures logged at warn level |
 
 ---
 
@@ -58,7 +57,7 @@ This document is a **point-in-time assessment** after a distinguished/principal-
 | **Leveled / Structured Logs** | ✅ | Plain-text lines stay human-readable; structured JSON context is emitted only when `structuredLogs` is enabled |
 | **Diagnostics** | ✅ | A missing WebSocket does not report a false `webSocketDown`; health rollup documented |
 | **Config Schema ↔ Validators** | ✅ | `diagnosticsInterval` 1–29 raised to 30, as documented; deprecated `pollingInterval` in schema |
-| **Status Endpoints** | ✅ | `client.getStatus()`, `ws.getStatus()`, `persistence.getStats()` |
+| **Status Endpoints** | ✅ | `client.getStatus()`, `ws.getStatus()` |
 | **Integration Smoke Tests** | ✅ | `tests/integration/smoke.test.ts` (no live API) |
 
 ---

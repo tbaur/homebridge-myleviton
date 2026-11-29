@@ -22,11 +22,6 @@ Developer documentation for homebridge-myleviton.
 │  └──────────────────────┬──────────────────────────────┘  │
 │                         │                                 │
 │  ┌──────────────────────▼──────────────────────────────┐  │
-│  │       src/api/persistence.ts (Persistence)          │  │
-│  │  • Device state cache on disk (platform-owned)      │  │
-│  └──────────────────────┬──────────────────────────────┘  │
-│                         │                                 │
-│  ┌──────────────────────▼──────────────────────────────┐  │
 │  │        src/api/websocket.ts (WebSocket)             │  │
 │  │  • Real-time device updates                         │  │
 │  │  • Auto-reconnection with backoff                   │  │
@@ -58,8 +53,7 @@ homebridge-myleviton/
 │   │   ├── rate-limiter.ts
 │   │   ├── circuit-breaker.ts
 │   │   ├── cache.ts
-│   │   ├── request-queue.ts
-│   │   └── persistence.ts
+│   │   └── request-queue.ts
 │   ├── diagnostics/      # Opt-in health/activity diagnostics
 │   │   └── collector.ts  # DiagnosticsCollector (heartbeats, snapshots, rollup)
 │   └── utils/            # Utility functions
@@ -187,7 +181,6 @@ LevitonError (base)
 - `circuit-breaker.ts` - Failure protection
 - `cache.ts` - TTL/LRU response cache
 - `request-queue.ts` - Priority queue with deduplication
-- `persistence.ts` - File-based state persistence
 
 **Diagnostics** (`src/diagnostics/`):
 - `collector.ts` - `DiagnosticsCollector`: opt-in (`diagnosticsInterval`) health heartbeats (per-interval deltas + gauges), cumulative boot/shutdown snapshots, p50/p95 API latency, and degraded/recovered health rollup. Logs/JSON only; never surfaced in HomeKit.

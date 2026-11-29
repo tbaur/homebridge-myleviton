@@ -8,7 +8,7 @@
  * @fileoverview API module exports
  */
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.createWebSocket = exports.LevitonWebSocket = exports.PERSISTENCE_FILE_NAME = exports.resetGlobalPersistence = exports.getDevicePersistence = exports.DevicePersistence = exports.RequestDeduplicator = exports.RequestQueue = exports.resetGlobalCache = exports.getResponseCache = exports.ResponseCache = exports.CircuitState = exports.resetGlobalCircuitBreaker = exports.getCircuitBreaker = exports.CircuitBreaker = exports.resetGlobalRateLimiter = exports.getRateLimiter = exports.RateLimiter = exports.readBoundedText = exports.MAX_RESPONSE_BYTES = exports.resetGlobalClient = exports.getApiClient = exports.LevitonApiClient = void 0;
+exports.createWebSocket = exports.LevitonWebSocket = exports.RequestDeduplicator = exports.RequestQueue = exports.resetGlobalCache = exports.getResponseCache = exports.ResponseCache = exports.CircuitState = exports.resetGlobalCircuitBreaker = exports.getCircuitBreaker = exports.CircuitBreaker = exports.resetGlobalRateLimiter = exports.getRateLimiter = exports.RateLimiter = exports.readBoundedText = exports.MAX_RESPONSE_BYTES = exports.resetGlobalClient = exports.getApiClient = exports.LevitonApiClient = void 0;
 // Client
 var client_1 = require("./client");
 Object.defineProperty(exports, "LevitonApiClient", { enumerable: true, get: function () { return client_1.LevitonApiClient; } });
@@ -36,12 +36,6 @@ Object.defineProperty(exports, "resetGlobalCache", { enumerable: true, get: func
 var request_queue_1 = require("./request-queue");
 Object.defineProperty(exports, "RequestQueue", { enumerable: true, get: function () { return request_queue_1.RequestQueue; } });
 Object.defineProperty(exports, "RequestDeduplicator", { enumerable: true, get: function () { return request_queue_1.RequestDeduplicator; } });
-// Persistence
-var persistence_1 = require("./persistence");
-Object.defineProperty(exports, "DevicePersistence", { enumerable: true, get: function () { return persistence_1.DevicePersistence; } });
-Object.defineProperty(exports, "getDevicePersistence", { enumerable: true, get: function () { return persistence_1.getDevicePersistence; } });
-Object.defineProperty(exports, "resetGlobalPersistence", { enumerable: true, get: function () { return persistence_1.resetGlobalPersistence; } });
-Object.defineProperty(exports, "PERSISTENCE_FILE_NAME", { enumerable: true, get: function () { return persistence_1.PERSISTENCE_FILE_NAME; } });
 // WebSocket
 var websocket_1 = require("./websocket");
 Object.defineProperty(exports, "LevitonWebSocket", { enumerable: true, get: function () { return websocket_1.LevitonWebSocket; } });

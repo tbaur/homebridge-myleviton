@@ -27,10 +27,6 @@ export type { CacheConfig } from './cache'
 export { RequestQueue, RequestDeduplicator } from './request-queue'
 export type { RequestQueueConfig } from './request-queue'
 
-// Persistence
-export { DevicePersistence, getDevicePersistence, resetGlobalPersistence, PERSISTENCE_FILE_NAME } from './persistence'
-export type { PersistenceConfig } from './persistence'
-
 // WebSocket
 export { LevitonWebSocket, createWebSocket } from './websocket'
 export type { WebSocketConfig } from './websocket'

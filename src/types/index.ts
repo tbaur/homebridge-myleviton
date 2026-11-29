@@ -226,29 +226,6 @@ export interface CacheEntry<T> {
 }
 
 /**
- * Persisted device state
- */
-export interface PersistedDeviceState {
-  id: string
-  name?: string
-  model?: string
-  power?: PowerState
-  brightness?: number
-  _cached?: boolean
-  _cachedAt?: number
-  _updatedAt?: number
-}
-
-/**
- * Persistence file structure
- */
-export interface PersistenceFile {
-  version: number
-  timestamp: number
-  devices: Record<string, PersistedDeviceState>
-}
-
-/**
  * Retry policy configuration
  */
 export interface RetryPolicy {

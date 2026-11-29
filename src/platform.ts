@@ -7,10 +7,10 @@
  * @fileoverview Homebridge platform plugin for My Leviton Decora Smart devices
  */
 
+import * as fs from 'fs'
 import * as path from 'path'
 import { LevitonApiClient } from './api/client'
 import { LevitonWebSocket, createWebSocket } from './api/websocket'
-import { DevicePersistence, PERSISTENCE_FILE_NAME } from './api/persistence'
 import { DiagnosticsCollector } from './diagnostics/collector'
 import type { DiagnosticsReaders, DeviceGauges } from './diagnostics/collector'
 import { createStructuredLogger, StructuredLogger } from './utils/logger'
@@ -223,6 +223,37 @@ function upperCaseStrings(value: unknown): string[] {
   return value.filter((item): item is string => typeof item === 'string').map(item => item.toUpperCase())
 }
 
+/** The file older versions saved device states to, in the Homebridge storage directory. */
+const LEGACY_STATE_FILE_NAME = '.homebridge-myleviton-state.json'
+
+/**
+ * Deletes the state file (and its partial `.tmp` copy) that older versions
+ * wrote. Runs in the constructor, so it logs a failure and never throws.
+ */
+function removeLegacyStateFile(api: HomebridgeAPI | undefined, log: (message: string) => void): void {
+  let storagePath: string | undefined
+  try {
+    storagePath = api?.user?.storagePath?.()
+  } catch (err) {
+    log(`Could not find the Homebridge storage directory to remove the old device state file: ${sanitizeError(err)}`)
+    return
+  }
+  if (!storagePath) {
+    return
+  }
+  const file = path.join(storagePath, LEGACY_STATE_FILE_NAME)
+  for (const target of [file, `${file}.tmp`]) {
+    try {
+      fs.rmSync(target, { force: true })
+    } catch (err) {
+      // Node's message holds the full path, which can include a user name;
+      // the error code says enough.
+      const reason = typeof err === 'object' && err !== null && 'code' in err ? String(err.code) : sanitizeError(err)
+      log(`Could not remove the old device state file ${path.basename(target)}: ${reason}`)
+    }
+  }
+}
+
 type HAP = HAPModule
 type Service = HAPService
 
@@ -302,9 +333,6 @@ export class LevitonDecoraSmartPlatform {
   private isPolling = false
   private isResyncPending = false
   private residenceId: string | null = null
-  
-  // Device persistence
-  private devicePersistence: DevicePersistence
   
   // Startup retry
   private initRetryTimer: ReturnType<typeof setTimeout> | null = null
@@ -406,13 +434,9 @@ export class LevitonDecoraSmartPlatform {
       onCircuitOpen: () => this.diagnostics.breakerTrip(),
     })
     
-    // Setup device persistence
-    const storagePath = api?.user?.storagePath?.() 
-      ? path.join(api.user.storagePath(), PERSISTENCE_FILE_NAME)
-      : undefined
-    this.devicePersistence = new DevicePersistence(storagePath, {
-      onWarn: (msg: string) => this.log.warn(msg),
-    })
+    // Older versions saved device states to this file. HomeKit's own accessory
+    // cache keeps the last state, so the file is no longer written; remove it.
+    removeLegacyStateFile(api, message => this.log.debug(message))
 
     // Validate configuration
     if (!this.validateConfig()) {
@@ -440,7 +464,6 @@ export class LevitonDecoraSmartPlatform {
     // Cleanup on shutdown
     api.on('shutdown', () => {
       this.isShuttingDown = true
-      this.saveDeviceStates()
       this.cleanup()
       this.signals?.close()
     })
@@ -1682,29 +1705,20 @@ export class LevitonDecoraSmartPlatform {
       }
       if (state.power === undefined) {
         this.log.debug(`Leviton's status for ${device.name} had no power; keeping the last known state`)
-        return this.statusFallback(device, fallbackStatus)
+        return this.statusFallback(fallbackStatus)
       }
       const status: DeviceStatus = { ...state, power: state.power }
-      this.devicePersistence.updateFromStatus(device.id, status)
       return status
     } catch (err) {
       this.log.error(`Failed to get status for ${device.name}: ${sanitizeError(err)}`)
-      return this.statusFallback(device, fallbackStatus)
+      return this.statusFallback(fallbackStatus)
     }
   }
 
   /** The last known state when a status read failed or had nothing usable. */
-  private statusFallback(device: DeviceInfo, fallbackStatus?: DeviceStatus): DeviceStatus {
+  private statusFallback(fallbackStatus?: DeviceStatus): DeviceStatus {
     if (fallbackStatus) {
       return fallbackStatus
-    }
-    const cachedStatus = this.devicePersistence.getCachedStatus(device.id)
-    if (cachedStatus) {
-      return {
-        minLevel: 1,
-        maxLevel: 100,
-        ...cachedStatus,
-      }
     }
     return { power: POWER_OFF, brightness: 0, minLevel: 1, maxLevel: 100 }
   }
@@ -1751,26 +1765,6 @@ export class LevitonDecoraSmartPlatform {
 
     const value = service.getCharacteristic(characteristic).value
     return typeof value === 'number' && Number.isFinite(value) ? value : undefined
-  }
-
-  /**
-   * Reads dimmer brightness or fan rotation speed for persistence snapshots.
-   */
-  private readAccessoryLevelForPersistence(accessory: PlatformAccessory): number | undefined {
-    const lightService = accessory.getService(hap.Service.Lightbulb)
-    if (lightService) {
-      const brightness = this.readCharacteristicValue(lightService, hap.Characteristic.Brightness)
-      if (brightness !== undefined) {
-        return brightness
-      }
-    }
-
-    const fanService = accessory.getService(hap.Service.Fan)
-    if (fanService) {
-      return this.readCharacteristicValue(fanService, hap.Characteristic.RotationSpeed)
-    }
-
-    return undefined
   }
 
   /**
@@ -2897,44 +2891,6 @@ export class LevitonDecoraSmartPlatform {
       if (now - timestamp > RECENT_HOMEKIT_COMMAND_TTL_MS) {
         this.recentHomeKitCommands.delete(deviceId)
       }
-    }
-  }
-
-  /**
-   * Saves device states to persistence
-   */
-  private saveDeviceStates(): void {
-    try {
-      this.accessories.forEach(accessory => {
-        const device = accessory.context?.device
-        if (device) {
-          const service = accessory.getService(hap.Service.Lightbulb) ||
-                          accessory.getService(hap.Service.Fan) ||
-                          accessory.getService(hap.Service.Switch) ||
-                          accessory.getService(hap.Service.Outlet)
-          
-          if (service) {
-            const isOn = service.getCharacteristic(hap.Characteristic.On).value as boolean
-            const update: Parameters<DevicePersistence['updateDevice']>[1] = {
-              id: device.id,
-              name: device.name,
-              model: device.model,
-              power: isOn ? POWER_ON : POWER_OFF,
-            }
-
-            const level = this.readAccessoryLevelForPersistence(accessory)
-            if (level !== undefined) {
-              update.brightness = level
-            }
-
-            this.devicePersistence.updateDevice(device.id, update)
-          }
-        }
-      })
-      
-      this.devicePersistence.save()
-    } catch (err) {
-      this.log.error(`Failed to save device states: ${sanitizeError(err)}`)
     }
   }
 
