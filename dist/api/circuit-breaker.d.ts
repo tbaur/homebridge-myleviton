@@ -12,7 +12,7 @@
 export declare enum CircuitState {
     /** Normal operation - requests flow through */
     CLOSED = "CLOSED",
-    /** Circuit tripped - requests fail immediately */
+    /** Several requests failed recently; requests still go out */
     OPEN = "OPEN",
     /** Testing if service recovered */
     HALF_OPEN = "HALF_OPEN"
@@ -47,13 +47,13 @@ export interface CircuitBreakerStatus {
     failures: number;
     successes: number;
     lastFailureTime: number | null;
-    halfOpenRequests: number;
     isOpen: boolean;
     remainingResetTime: number | null;
 }
 /**
- * Circuit breaker implementation for API resilience
- * Prevents cascading failures when the Leviton API is down
+ * Tracks whether Leviton requests are failing, for the logs and diagnostics.
+ * The client never refuses a request because of it: during a load balancer
+ * burst about half of requests still succeed.
  */
 export declare class CircuitBreaker {
     private readonly failureThreshold;
@@ -65,7 +65,6 @@ export declare class CircuitBreaker {
     private failures;
     private successes;
     private lastFailureTime;
-    private halfOpenRequests;
     private failureTimestamps;
     constructor(config?: Partial<CircuitBreakerConfig>);
     /**
@@ -89,6 +88,12 @@ export declare class CircuitBreaker {
      */
     canRequest(): boolean;
     /**
+     * Notes that a request is starting. Nothing is refused: this only moves an
+     * open circuit to half-open once its reset time has passed, so the state
+     * keeps describing Leviton's health for the logs and diagnostics.
+     */
+    noteRequest(): void;
+    /**
      * Record a successful request
      */
     recordSuccess(): void;
@@ -96,16 +101,6 @@ export declare class CircuitBreaker {
      * Record a failed request
      */
     recordFailure(): void;
-    /**
-     * Track half-open request
-     */
-    trackHalfOpenRequest(): void;
-    /**
-     * Give back a half-open slot for a request that ended without telling us
-     * whether the service is healthy (for example, the caller cancelled it).
-     * Without this the slots run out and the circuit stays half-open for good.
-     */
-    releaseHalfOpenRequest(): void;
     /**
      * Reset the circuit breaker to closed state
      */

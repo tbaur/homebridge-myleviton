@@ -551,6 +551,23 @@ describe('platform against the fake Leviton server', () => {
       await waitFor(() => serviceOf(homebridge.accessories, 'Zone Two', 'Switch').getCharacteristic(fakeHap.Characteristic.On).value === true, 'the push')
     })
 
+    it('does not read unlisted devices one by one at startup when a device list fails', async () => {
+      accountAt(0).residenceIds = [100, 101]
+      fake.setResidence(1002, 101)
+      await startPlatform()
+      // Residence 101's list fails (all three attempts), and every single read would hang.
+      fake.failNext('devices', { status: 502, path: '/api/Residences/101/iotSwitches' }, 3)
+      fake.failNext('deviceStatus', { status: 504, delayMs: 9000, path: '/api/IotSwitches/1002' }, 3)
+      const reads = readsOf(1002)
+      const started = Date.now()
+
+      await restart()
+
+      expect(Date.now() - started).toBeLessThan(5000)
+      expect(readsOf(1002)).toBe(reads)
+      expect(names()).toEqual(['Zone One', 'Zone Two'])
+    })
+
     it('keeps a mark, and reads nothing, during an incomplete discovery', async () => {
       await startPlatform()
       fake.devices.delete(1002)
@@ -591,8 +608,6 @@ describe('platform against the fake Leviton server', () => {
       await startPlatform()
       // Residence 101's list fails (all three attempts), so Zone Two is kept and polled.
       fake.failNext('devices', { status: 502, path: '/api/Residences/101/iotSwitches' }, 3)
-      // Zone Two's read at startup fails too, so the client keeps no recent answer for the resync to reuse.
-      fake.failNext('deviceStatus', { status: 404, path: '/api/IotSwitches/1002' })
       await restart()
       await waitFor(() => fake.subscriptions.size === 1, 'subscription after restart')
       // Zone Two is now in no list the plugin polls, so each poll reads it on its own.

@@ -131,9 +131,9 @@ The plugin does not answer HomeKit before Leviton confirms the change. If it did
 
 1. Finishes every write within **8 seconds**, below HomeKit's 9-second limit, so HomeKit always gets the real result
 2. Gives each attempt **2.5 seconds**. An attempt that gets no answer, a network error or a 5xx is sent again after a short pause (250 ms, then twice as long each time), up to 5 attempts as long as they fit in the 8 seconds. During a load balancer burst about half of requests fail, so a second or third attempt usually gets through. A slow attempt that Leviton applies after all means the switch gets the same command twice; that only matters if someone changes the switch in those same few seconds, as in [A light turns back on](#a-light-turns-back-on-after-you-turn-it-off-at-the-switch).
-3. Sends writes even while the circuit breaker is open: the breaker is opened by failing polls, and a person tapping in Home should not be refused while half of requests still succeed
+3. Never holds a write back because other requests failed: during a load balancer burst about half of requests still succeed
 4. If Leviton has not confirmed the change within 8 seconds, cancels the request and reports a failure; Home keeps showing the last confirmed state, and the log shows `<name>: ON (HomeKit) failed after ...`
-5. Re-reads that device **3 seconds** after a failed write, even while the circuit breaker is open, because Leviton sometimes applies a change after the request failed
+5. Re-reads that device **3 seconds** after a failed write, because Leviton sometimes applies a change after the request failed
 6. During startup, waits for the sign-in to My Leviton before sending a write, within the same 8 seconds; if the sign-in does not finish, the write fails with `not signed in to My Leviton yet`
 
 ### When to ignore it

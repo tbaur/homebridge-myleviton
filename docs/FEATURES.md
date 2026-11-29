@@ -16,7 +16,7 @@
 - ✅ API request timeouts (10s)
 - ✅ HomeKit writes bounded at 8s (under HomeKit's 9s limit), with a device re-read after a failed write
 - ✅ Immediate state resync after a WebSocket reconnect
-- ✅ Circuit breaker pattern for API resilience (transitions logged)
+- ✅ Circuit breaker that logs when Leviton requests start failing and recover, without stopping requests
 - ✅ Per-account isolation of circuit breaker, rate limiter, and cache
 - ✅ Accessories and their last state come from Homebridge's own cache at startup
 - ✅ Optional cloud-connectivity status sensor (HomeKit contact sensor)

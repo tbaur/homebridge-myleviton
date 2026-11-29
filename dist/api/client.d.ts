@@ -28,9 +28,9 @@ export interface RequestMetric {
     /** Whether the request ultimately succeeded. */
     ok: boolean;
     /**
-     * Whether a network fetch was actually attempted. False for pre-flight
-     * rejections (circuit breaker open, rate-limit exceeded), which return in
-     * ~0ms and would otherwise skew latency percentiles.
+     * Whether a network fetch was actually attempted. False for a pre-flight
+     * rejection (rate limit exceeded), which returns in ~0ms and would otherwise
+     * skew latency percentiles.
      */
     networked: boolean;
 }
@@ -52,8 +52,8 @@ export interface ApiClientConfig {
     logger?: ClientLogger;
     /**
      * Optional metrics hook fired around EVERY logical request, including
-     * timeouts, network errors, circuit-breaker rejections, and rate-limit
-     * rejections. Cache hits are not reported (no request is made).
+     * timeouts, network errors and rate-limit rejections. Cache hits are not
+     * reported (no request is made).
      */
     metrics?: (sample: RequestMetric) => void;
     /**
@@ -94,8 +94,9 @@ export declare class LevitonApiClient {
     private readonly cacheGenerations;
     constructor(config?: Partial<ApiClientConfig>);
     /**
-     * Surface circuit-breaker transitions so operators can see when the Leviton
-     * API is being treated as unavailable and when it recovers.
+     * Surface circuit-breaker transitions so operators can see when Leviton
+     * requests start failing and when they work again. The breaker never
+     * refuses a request: during a load balancer burst about half still succeed.
      */
     private logCircuitTransition;
     /**

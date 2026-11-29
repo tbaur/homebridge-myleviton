@@ -25,7 +25,7 @@ Control your **My Leviton Decora Smart** WiFi devices through Apple HomeKit usin
 - **Automatic Retry** — Transient network and 5xx errors are retried with exponential backoff
 - **Self-Healing Startup** — Retries device discovery after a transient outage at boot instead of staying offline until restart
 - **Rate Limiting** — Prevents API throttling (300 requests/minute)
-- **Circuit Breaker** — Graceful degradation during API outages, with state transitions surfaced in the logs
+- **Circuit Breaker** — Notices when Leviton requests start failing and logs it, and when they work again; requests keep going, because during a load balancer burst about half still succeed
 - **Auto-Reconnect** — Automatically recovers from connection issues, then re-reads device state to catch changes made while disconnected
 - **Bounded Writes** — HomeKit commands finish within 8 seconds with the real result, with up to 5 attempts in that time, each waiting up to 2.5 seconds; Home never shows a state the device didn't confirm
 - **Account Isolation** — Each configured account has its own circuit breaker, rate limiter, and cache

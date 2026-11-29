@@ -16,7 +16,7 @@ var CircuitState;
 (function (CircuitState) {
     /** Normal operation - requests flow through */
     CircuitState["CLOSED"] = "CLOSED";
-    /** Circuit tripped - requests fail immediately */
+    /** Several requests failed recently; requests still go out */
     CircuitState["OPEN"] = "OPEN";
     /** Testing if service recovered */
     CircuitState["HALF_OPEN"] = "HALF_OPEN";
@@ -31,8 +31,9 @@ exports.DEFAULT_CIRCUIT_BREAKER_CONFIG = {
     failureWindow: 60000,
 };
 /**
- * Circuit breaker implementation for API resilience
- * Prevents cascading failures when the Leviton API is down
+ * Tracks whether Leviton requests are failing, for the logs and diagnostics.
+ * The client never refuses a request because of it: during a load balancer
+ * burst about half of requests still succeed.
  */
 class CircuitBreaker {
     failureThreshold;
@@ -44,7 +45,6 @@ class CircuitBreaker {
     failures = 0;
     successes = 0;
     lastFailureTime = null;
-    halfOpenRequests = 0;
     failureTimestamps = [];
     constructor(config = {}) {
         const merged = { ...exports.DEFAULT_CIRCUIT_BREAKER_CONFIG, ...config };
@@ -95,18 +95,21 @@ class CircuitBreaker {
         if (this._state === CircuitState.OPEN) {
             // Check if enough time has passed to try again
             if (this.lastFailureTime && (Date.now() - this.lastFailureTime) >= this.resetTimeout) {
-                this.halfOpenRequests = 0;
                 this.successes = 0;
                 this.transitionTo(CircuitState.HALF_OPEN);
                 return true;
             }
             return false;
         }
-        if (this._state === CircuitState.HALF_OPEN) {
-            // Allow limited requests in half-open state
-            return this.halfOpenRequests < this.halfOpenMax;
-        }
-        return false;
+        return true;
+    }
+    /**
+     * Notes that a request is starting. Nothing is refused: this only moves an
+     * open circuit to half-open once its reset time has passed, so the state
+     * keeps describing Leviton's health for the logs and diagnostics.
+     */
+    noteRequest() {
+        this.canRequest();
     }
     /**
      * Record a successful request
@@ -133,7 +136,6 @@ class CircuitBreaker {
         this.failureTimestamps.push(now);
         if (this._state === CircuitState.HALF_OPEN) {
             // Any failure in half-open state opens the circuit again
-            this.halfOpenRequests = 0;
             this.successes = 0;
             this.transitionTo(CircuitState.OPEN);
         }
@@ -143,23 +145,9 @@ class CircuitBreaker {
                 this.transitionTo(CircuitState.OPEN);
             }
         }
-    }
-    /**
-     * Track half-open request
-     */
-    trackHalfOpenRequest() {
-        if (this._state === CircuitState.HALF_OPEN) {
-            this.halfOpenRequests++;
-        }
-    }
-    /**
-     * Give back a half-open slot for a request that ended without telling us
-     * whether the service is healthy (for example, the caller cancelled it).
-     * Without this the slots run out and the circuit stays half-open for good.
-     */
-    releaseHalfOpenRequest() {
-        if (this._state === CircuitState.HALF_OPEN && this.halfOpenRequests > 0) {
-            this.halfOpenRequests--;
+        else {
+            // Requests keep going while open; keep only the window's failures.
+            this.cleanupFailures();
         }
     }
     /**
@@ -169,7 +157,6 @@ class CircuitBreaker {
         this.failures = 0;
         this.successes = 0;
         this.lastFailureTime = null;
-        this.halfOpenRequests = 0;
         this.failureTimestamps = [];
         this.transitionTo(CircuitState.CLOSED);
     }
@@ -187,7 +174,6 @@ class CircuitBreaker {
             failures: this.failures,
             successes: this.successes,
             lastFailureTime: this.lastFailureTime,
-            halfOpenRequests: this.halfOpenRequests,
             isOpen: this.isOpen,
             remainingResetTime,
         };

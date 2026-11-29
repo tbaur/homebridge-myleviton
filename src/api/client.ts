@@ -55,9 +55,9 @@ export interface RequestMetric {
   /** Whether the request ultimately succeeded. */
   ok: boolean
   /**
-   * Whether a network fetch was actually attempted. False for pre-flight
-   * rejections (circuit breaker open, rate-limit exceeded), which return in
-   * ~0ms and would otherwise skew latency percentiles.
+   * Whether a network fetch was actually attempted. False for a pre-flight
+   * rejection (rate limit exceeded), which returns in ~0ms and would otherwise
+   * skew latency percentiles.
    */
   networked: boolean
 }
@@ -80,8 +80,8 @@ export interface ApiClientConfig {
   logger?: ClientLogger
   /**
    * Optional metrics hook fired around EVERY logical request, including
-   * timeouts, network errors, circuit-breaker rejections, and rate-limit
-   * rejections. Cache hits are not reported (no request is made).
+   * timeouts, network errors and rate-limit rejections. Cache hits are not
+   * reported (no request is made).
    */
   metrics?: (sample: RequestMetric) => void
   /**
@@ -262,16 +262,20 @@ export class LevitonApiClient {
   }
 
   /**
-   * Surface circuit-breaker transitions so operators can see when the Leviton
-   * API is being treated as unavailable and when it recovers.
+   * Surface circuit-breaker transitions so operators can see when Leviton
+   * requests start failing and when they work again. The breaker never
+   * refuses a request: during a load balancer burst about half still succeed.
    */
   private logCircuitTransition(from: CircuitState, to: CircuitState): void {
-    const message = `Circuit breaker ${from} -> ${to}`
     if (to === CircuitState.OPEN) {
-      this.config.logger?.warn?.(message)
+      this.config.logger?.warn?.(
+        `Leviton requests are failing (circuit breaker ${from} -> ${to}); the plugin keeps sending requests`,
+      )
       this.config.onCircuitOpen?.()
+    } else if (to === CircuitState.CLOSED) {
+      this.config.logger?.info?.(`Leviton requests work again (circuit breaker ${from} -> ${to})`)
     } else {
-      this.config.logger?.info?.(message)
+      this.config.logger?.debug?.(`Circuit breaker ${from} -> ${to}`)
     }
   }
 
@@ -370,13 +374,11 @@ export class LevitonApiClient {
 
     throwIfAborted(signal, attemptTimeoutMs)
 
-    // Check circuit breaker (gated once per logical request, never retried)
-    if (!bypassCircuitBreaker && !this.circuitBreaker.canRequest()) {
-      const status = this.circuitBreaker.getStatus()
-      throw new ApiResponseError(
-        503,
-        `Service unavailable (circuit breaker open). Retry in ${Math.ceil((status.remainingResetTime || 30000) / 1000)}s`,
-      )
+    // The circuit breaker only tracks Leviton's health; it never refuses a
+    // request. With one device list per poll the load is small, and during a
+    // load balancer burst about half of requests still succeed.
+    if (!bypassCircuitBreaker) {
+      this.circuitBreaker.noteRequest()
     }
 
     // Rate limit write operations (counted once per logical request, not per retry)
@@ -385,11 +387,6 @@ export class LevitonApiClient {
         this.config.logger?.warn?.(`Rate limit exceeded for ${method} ${url}`)
         throw new ApiResponseError(429, 'Rate limit exceeded')
       }
-    }
-
-    const isHalfOpenProbe = !bypassCircuitBreaker && this.circuitBreaker.state === CircuitState.HALF_OPEN
-    if (isHalfOpenProbe) {
-      this.circuitBreaker.trackHalfOpenRequest()
     }
 
     // Pre-flight gates cleared; a network fetch is about to be attempted.
@@ -446,8 +443,6 @@ export class LevitonApiClient {
           // Leviton answered, so the service is up even though it refused
           // this request. In half-open this counts toward closing the circuit.
           this.circuitBreaker.recordSuccess()
-        } else if (isHalfOpenProbe) {
-          this.circuitBreaker.releaseHalfOpenRequest()
         }
       }
       throw error
