@@ -85,9 +85,6 @@ module.exports = {
   // Verbose output for debugging
   verbose: true,
   
-  // Force exit after tests complete
-  forceExit: true,
-  
-  // Detect open handles
+  // Report handles a test leaves open instead of force-exiting past them
   detectOpenHandles: true,
 }

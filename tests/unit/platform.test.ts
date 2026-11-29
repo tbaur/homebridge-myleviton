@@ -99,13 +99,21 @@ const mockAccessory = (
 // real `API` at this single boundary rather than at every call site. Keeping
 // the literal type in the intersection means the jest.Mock members stay
 // inspectable in assertions.
+// Every mock API created by a test, so afterEach can shut its platforms down
+// and clear their polling and retry timers.
+const createdApis: Array<{ emit: (event: string) => Promise<void> }> = []
+
 const createMockHomebridgeAPI = () => {
-  const eventHandlers: Record<string, () => void> = {}
+  const eventHandlers: Record<string, Array<() => unknown>> = {}
   const api = {
-    on: jest.fn((event: string, handler: () => void) => {
-      eventHandlers[event] = handler
+    on: jest.fn((event: string, handler: () => unknown) => {
+      ;(eventHandlers[event] ??= []).push(handler)
     }),
-    emit: (event: string) => eventHandlers[event]?.(),
+    // Waits for every handler, so `await api.emit('didFinishLaunching')`
+    // waits for the platform's async startup to finish instead of sleeping.
+    emit: async (event: string): Promise<void> => {
+      await Promise.all((eventHandlers[event] ?? []).map(handler => handler()))
+    },
     user: {
       storagePath: jest.fn().mockReturnValue('/tmp/homebridge'),
     },
@@ -155,8 +163,18 @@ const createMockHomebridgeAPI = () => {
     unregisterPlatformAccessories: jest.fn(),
     updatePlatformAccessories: jest.fn(),
   }
+  createdApis.push(api)
   return api as typeof api & HomebridgeAPI
 }
+
+// Shut down every platform a test started, so no polling interval, retry timer
+// or diagnostics heartbeat outlives its test and keeps Jest from exiting.
+afterEach(async () => {
+  const apis = createdApis.splice(0)
+  for (const api of apis) {
+    await api.emit('shutdown')
+  }
+})
 
 // Mock log function
 const createMockLog = () => jest.fn()
@@ -468,8 +486,7 @@ describe('LevitonDecoraSmartPlatform', () => {
         const accessory = mockAccessory(device)
         platform.configureAccessory(accessory)
         
-        mockAPI.emit('didFinishLaunching')
-        await new Promise(resolve => setTimeout(resolve, 100))
+        await mockAPI.emit('didFinishLaunching')
         
         expect(accessory.getService).toHaveBeenCalledWith('Lightbulb')
       })
@@ -486,8 +503,7 @@ describe('LevitonDecoraSmartPlatform', () => {
         const accessory = mockAccessory(device)
         platform.configureAccessory(accessory)
         
-        mockAPI.emit('didFinishLaunching')
-        await new Promise(resolve => setTimeout(resolve, 100))
+        await mockAPI.emit('didFinishLaunching')
         
         expect(accessory.getService).toHaveBeenCalledWith('Lightbulb')
         expect(accessory.getService).toHaveBeenCalledWith('MotionSensor')
@@ -504,8 +520,7 @@ describe('LevitonDecoraSmartPlatform', () => {
       const accessory = mockAccessory(device)
       platform.configureAccessory(accessory)
       
-      mockAPI.emit('didFinishLaunching')
-      await new Promise(resolve => setTimeout(resolve, 100))
+      await mockAPI.emit('didFinishLaunching')
       
       expect(accessory.getService).toHaveBeenCalledWith('Fan')
     })
@@ -521,8 +536,7 @@ describe('LevitonDecoraSmartPlatform', () => {
         const accessory = mockAccessory(device)
         platform.configureAccessory(accessory)
         
-        mockAPI.emit('didFinishLaunching')
-        await new Promise(resolve => setTimeout(resolve, 100))
+        await mockAPI.emit('didFinishLaunching')
         
         expect(accessory.getService).toHaveBeenCalledWith('Outlet')
       })
@@ -539,8 +553,7 @@ describe('LevitonDecoraSmartPlatform', () => {
         const accessory = mockAccessory(device)
         platform.configureAccessory(accessory)
         
-        mockAPI.emit('didFinishLaunching')
-        await new Promise(resolve => setTimeout(resolve, 100))
+        await mockAPI.emit('didFinishLaunching')
         
         expect(accessory.getService).toHaveBeenCalledWith('Switch')
       })
@@ -557,8 +570,7 @@ describe('LevitonDecoraSmartPlatform', () => {
         const accessory = mockAccessory(device)
         platform.configureAccessory(accessory)
         
-        mockAPI.emit('didFinishLaunching')
-        await new Promise(resolve => setTimeout(resolve, 100))
+        await mockAPI.emit('didFinishLaunching')
         
         expect(accessory.addService).not.toHaveBeenCalled()
       })
@@ -573,8 +585,7 @@ describe('LevitonDecoraSmartPlatform', () => {
         const cached = mockAccessory(controller)
         platform.configureAccessory(cached)
 
-        mockAPI.emit('didFinishLaunching')
-        await new Promise(resolve => setTimeout(resolve, 100))
+        await mockAPI.emit('didFinishLaunching')
 
         expect(mockAPI.unregisterPlatformAccessories).toHaveBeenCalledWith(
           'homebridge-myleviton',
@@ -596,8 +607,7 @@ describe('LevitonDecoraSmartPlatform', () => {
       const accessory = mockAccessory(device)
       platform.configureAccessory(accessory)
       
-      mockAPI.emit('didFinishLaunching')
-      await new Promise(resolve => setTimeout(resolve, 100))
+      await mockAPI.emit('didFinishLaunching')
       
       expect(accessory.getService).toHaveBeenCalledWith('Switch')
     })
@@ -616,8 +626,7 @@ describe('LevitonDecoraSmartPlatform', () => {
       platform.configureAccessory(keptAccessory)
       platform.configureAccessory(orphanAccessory)
 
-      mockAPI.emit('didFinishLaunching')
-      await new Promise(resolve => setTimeout(resolve, 100))
+      await mockAPI.emit('didFinishLaunching')
 
       expect(mockAPI.unregisterPlatformAccessories).toHaveBeenCalledWith(
         'homebridge-myleviton',
@@ -634,8 +643,7 @@ describe('LevitonDecoraSmartPlatform', () => {
       const platform = new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
       platform.configureAccessory(mockAccessory(device))
 
-      mockAPI.emit('didFinishLaunching')
-      await new Promise(resolve => setTimeout(resolve, 100))
+      await mockAPI.emit('didFinishLaunching')
 
       expect(mockAPI.unregisterPlatformAccessories).not.toHaveBeenCalled()
     })
@@ -650,8 +658,7 @@ describe('LevitonDecoraSmartPlatform', () => {
       const platform = new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
       platform.configureAccessory(mockAccessory(device))
 
-      mockAPI.emit('didFinishLaunching')
-      await new Promise(resolve => setTimeout(resolve, 100))
+      await mockAPI.emit('didFinishLaunching')
 
       expect(mockAPI.unregisterPlatformAccessories).not.toHaveBeenCalled()
     })
@@ -665,8 +672,7 @@ describe('LevitonDecoraSmartPlatform', () => {
         const unlistedAccessory = mockAccessory(unlisted)
         platform.configureAccessory(mockAccessory(listed))
         platform.configureAccessory(unlistedAccessory)
-        mocks.mockAPI.emit('didFinishLaunching')
-        await new Promise(resolve => setTimeout(resolve, 100))
+        await mocks.mockAPI.emit('didFinishLaunching')
         return unlistedAccessory
       }
 
@@ -730,8 +736,7 @@ describe('LevitonDecoraSmartPlatform', () => {
       connectivity.context = { connectivity: true } as unknown as typeof connectivity.context
       platform.configureAccessory(connectivity)
 
-      mockAPI.emit('didFinishLaunching')
-      await new Promise(resolve => setTimeout(resolve, 100))
+      await mockAPI.emit('didFinishLaunching')
 
       const unregistered = mockAPI.unregisterPlatformAccessories.mock.calls
         .flatMap((call: unknown[]) => call[2] as unknown[])
@@ -759,8 +764,7 @@ describe('LevitonDecoraSmartPlatform', () => {
       const platform = new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
       platform.configureAccessory(accessory)
 
-      mockAPI.emit('didFinishLaunching')
-      await new Promise(resolve => setTimeout(resolve, 100))
+      await mockAPI.emit('didFinishLaunching')
 
       expect(speedChar.setProps).toHaveBeenCalledWith(
         expect.objectContaining({ minStep: 1, minValue: 0, maxValue: 80 }),
@@ -776,9 +780,7 @@ describe('LevitonDecoraSmartPlatform', () => {
       ])
       
       new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
-      mockAPI.emit('didFinishLaunching')
-      
-      await new Promise(resolve => setTimeout(resolve, 50))
+      await mockAPI.emit('didFinishLaunching')
       
       expect(mockClient.login).toHaveBeenCalledWith(
         validConfig.email,
@@ -794,9 +796,7 @@ describe('LevitonDecoraSmartPlatform', () => {
       ])
 
       new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
-      mockAPI.emit('didFinishLaunching')
-
-      await new Promise(resolve => setTimeout(resolve, 100))
+      await mockAPI.emit('didFinishLaunching')
 
       expect(mockAPI.platformAccessory).toHaveBeenCalledWith('Primary Bedroom Sconce 1', 'uuid-myleviton-ABC123')
       expect(mockAPI.registerPlatformAccessories).toHaveBeenCalled()
@@ -821,8 +821,7 @@ describe('LevitonDecoraSmartPlatform', () => {
       })
       platform.configureAccessory(accessory)
 
-      mockAPI.emit('didFinishLaunching')
-      await new Promise(resolve => setTimeout(resolve, 100))
+      await mockAPI.emit('didFinishLaunching')
 
       expect(accessory.displayName).toBe('Primary Bedroom Sconce 1')
       expect(infoService.setCharacteristic).toHaveBeenCalledWith('Name', 'Primary Bedroom Sconce 1')
@@ -836,8 +835,7 @@ describe('LevitonDecoraSmartPlatform', () => {
       ])
 
       new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
-      mockAPI.emit('didFinishLaunching')
-      await new Promise(resolve => setTimeout(resolve, 100))
+      await mockAPI.emit('didFinishLaunching')
 
       expect(mockAPI.registerPlatformAccessories).toHaveBeenCalled()
       const registeredAccessory = mockAPI.registerPlatformAccessories.mock.calls[0][2][0]
@@ -855,8 +853,7 @@ describe('LevitonDecoraSmartPlatform', () => {
       expect(accessory.context.token).toBe('test-token')
       platform.configureAccessory(accessory)
 
-      mockAPI.emit('didFinishLaunching')
-      await new Promise(resolve => setTimeout(resolve, 100))
+      await mockAPI.emit('didFinishLaunching')
 
       expect(accessory.context.token).toBeUndefined()
       expect(accessory.context.device).toBeDefined()
@@ -871,9 +868,7 @@ describe('LevitonDecoraSmartPlatform', () => {
       ])
       
       new LevitonDecoraSmartPlatform(mockLog, config, mockAPI)
-      mockAPI.emit('didFinishLaunching')
-      
-      await new Promise(resolve => setTimeout(resolve, 50))
+      await mockAPI.emit('didFinishLaunching')
       
       expect(createWebSocket).toHaveBeenCalled()
       const lastCall = createWebSocket.mock.calls[createWebSocket.mock.calls.length - 1]
@@ -885,9 +880,7 @@ describe('LevitonDecoraSmartPlatform', () => {
       mockClient.login.mockRejectedValue(new Error('Invalid credentials'))
       
       new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
-      mockAPI.emit('didFinishLaunching')
-      
-      await new Promise(resolve => setTimeout(resolve, 50))
+      await mockAPI.emit('didFinishLaunching')
       
       // Transient-looking failures are retried with backoff rather than leaving
       // the plugin permanently dead.
@@ -909,9 +902,7 @@ describe('LevitonDecoraSmartPlatform', () => {
       }
       
       new LevitonDecoraSmartPlatform(mockLog, configWithExclusions, mockAPI)
-      mockAPI.emit('didFinishLaunching')
-      
-      await new Promise(resolve => setTimeout(resolve, 50))
+      await mockAPI.emit('didFinishLaunching')
       
       expect(mockLog).toHaveBeenCalledWith(expect.stringContaining('1 excluded by config'))
     })
@@ -928,9 +919,7 @@ describe('LevitonDecoraSmartPlatform', () => {
       }
       
       new LevitonDecoraSmartPlatform(mockLog, configWithExclusions, mockAPI)
-      mockAPI.emit('didFinishLaunching')
-      
-      await new Promise(resolve => setTimeout(resolve, 50))
+      await mockAPI.emit('didFinishLaunching')
       
       expect(mockLog).toHaveBeenCalledWith(expect.stringContaining('1 excluded by config'))
     })
@@ -948,9 +937,7 @@ describe('LevitonDecoraSmartPlatform', () => {
       }
 
       new LevitonDecoraSmartPlatform(mockLog, configWithExclusions, mockAPI)
-      mockAPI.emit('didFinishLaunching')
-
-      await new Promise(resolve => setTimeout(resolve, 50))
+      await mockAPI.emit('didFinishLaunching')
 
       expect(mockLog).toHaveBeenCalledWith(
         expect.stringContaining('Found 3 Leviton devices: 1 controllable'),
@@ -972,8 +959,7 @@ describe('LevitonDecoraSmartPlatform', () => {
       const accessory = mockAccessory(device)
       platform.configureAccessory(accessory)
 
-      mockAPI.emit('didFinishLaunching')
-      await new Promise(resolve => setTimeout(resolve, 50))
+      await mockAPI.emit('didFinishLaunching')
 
       expect(mockAPI.unregisterPlatformAccessories).toHaveBeenCalledWith(
         'homebridge-myleviton',
@@ -1000,8 +986,7 @@ describe('LevitonDecoraSmartPlatform', () => {
       const accessory = mockAccessory(device)
       platform.configureAccessory(accessory)
       
-      mockAPI.emit('didFinishLaunching')
-      await new Promise(resolve => setTimeout(resolve, 100))
+      await mockAPI.emit('didFinishLaunching')
       
       const service = accessory.getService()
       expect(service.getCharacteristic).toHaveBeenCalledWith('Brightness')
@@ -1038,8 +1023,7 @@ describe('LevitonDecoraSmartPlatform', () => {
       })
       platform.configureAccessory(accessory)
 
-      mockAPI.emit('didFinishLaunching')
-      await new Promise(resolve => setTimeout(resolve, 100))
+      await mockAPI.emit('didFinishLaunching')
 
       expect(onChar.updateValue).toHaveBeenCalledWith(true)
       expect(brightnessChar.updateValue).toHaveBeenCalledWith(42)
@@ -1053,9 +1037,7 @@ describe('LevitonDecoraSmartPlatform', () => {
       ])
       
       new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
-      mockAPI.emit('didFinishLaunching')
-      
-      await new Promise(resolve => setTimeout(resolve, 100))
+      await mockAPI.emit('didFinishLaunching')
       
       expect(mockLog).toHaveBeenCalledWith(expect.stringContaining('Platform ready'))
     })
@@ -1074,8 +1056,7 @@ describe('LevitonDecoraSmartPlatform', () => {
     it('does not register a connectivity sensor by default', async () => {
       oneDevice()
       new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
-      mockAPI.emit('didFinishLaunching')
-      await new Promise(resolve => setTimeout(resolve, 100))
+      await mockAPI.emit('didFinishLaunching')
 
       expect(registeredAccessories().some(acc => acc.UUID === CONNECTIVITY_UUID)).toBe(false)
     })
@@ -1084,8 +1065,7 @@ describe('LevitonDecoraSmartPlatform', () => {
       oneDevice()
       const config = { ...validConfig, connectivitySensor: true }
       new LevitonDecoraSmartPlatform(mockLog, config, mockAPI)
-      mockAPI.emit('didFinishLaunching')
-      await new Promise(resolve => setTimeout(resolve, 100))
+      await mockAPI.emit('didFinishLaunching')
 
       expect(registeredAccessories().some(acc => acc.UUID === CONNECTIVITY_UUID)).toBe(true)
       expect(mockLog).toHaveBeenCalledWith(expect.stringContaining('Added connectivity sensor'))
@@ -1106,8 +1086,7 @@ describe('LevitonDecoraSmartPlatform', () => {
       } as unknown as MockAccessory
       platform.configureAccessory(cached)
 
-      mockAPI.emit('didFinishLaunching')
-      await new Promise(resolve => setTimeout(resolve, 100))
+      await mockAPI.emit('didFinishLaunching')
 
       const unregistered = mockAPI.unregisterPlatformAccessories.mock.calls
         .flatMap((call: unknown[]) => call[2] as { UUID: string }[])
@@ -1129,8 +1108,7 @@ describe('LevitonDecoraSmartPlatform', () => {
       oneDevice()
       const config = { ...validConfig, connectivitySensor: true }
       const platform = new LevitonDecoraSmartPlatform(mockLog, config, mockAPI)
-      mockAPI.emit('didFinishLaunching')
-      await new Promise(resolve => setTimeout(resolve, 100))
+      await mockAPI.emit('didFinishLaunching')
 
       const internals = platform as unknown as { lastRestReachabilityAt: number | null }
       internals.lastRestReachabilityAt = Date.now() - 120_000
@@ -1166,8 +1144,7 @@ describe('LevitonDecoraSmartPlatform', () => {
 
       const config = { ...validConfig, connectivitySensor: true }
       const platform = new LevitonDecoraSmartPlatform(mockLog, config, mockAPI)
-      mockAPI.emit('didFinishLaunching')
-      await new Promise(resolve => setTimeout(resolve, 100))
+      await mockAPI.emit('didFinishLaunching')
 
       const wsConfig = createWebSocket.mock.calls[createWebSocket.mock.calls.length - 1][4]
       wsConfig.onConnectionChange(false)
@@ -1185,8 +1162,7 @@ describe('LevitonDecoraSmartPlatform', () => {
       mockClient.getResidentialPermissions.mockClear()
 
       const platform = new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
-      mockAPI.emit('didFinishLaunching')
-      await new Promise(resolve => setTimeout(resolve, 100))
+      await mockAPI.emit('didFinishLaunching')
 
       const internals = platform as unknown as {
         pollDevices: () => Promise<void>
@@ -1219,8 +1195,7 @@ describe('LevitonDecoraSmartPlatform', () => {
       ])
 
       new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
-      mockAPI.emit('didFinishLaunching')
-      await new Promise(resolve => setTimeout(resolve, 150))
+      await mockAPI.emit('didFinishLaunching')
 
       expect(mockClient.getResidentialAccount).toHaveBeenCalledTimes(2)
       expect(mockLog).toHaveBeenCalledWith(expect.stringContaining('Platform ready'))
@@ -1232,9 +1207,7 @@ describe('LevitonDecoraSmartPlatform', () => {
       mockClient.getDevices.mockResolvedValue([])
       
       new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
-      mockAPI.emit('didFinishLaunching')
-      
-      await new Promise(resolve => setTimeout(resolve, 100))
+      await mockAPI.emit('didFinishLaunching')
       
       mockAPI.emit('shutdown')
       
@@ -1320,8 +1293,7 @@ describe('LevitonDecoraSmartPlatform', () => {
       ])
 
       new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
-      mockAPI.emit('didFinishLaunching')
-      await new Promise(resolve => setTimeout(resolve, 100))
+      await mockAPI.emit('didFinishLaunching')
 
       expect(
         mockLog.mock.calls.some(
@@ -1499,8 +1471,7 @@ describe('LevitonDecoraSmartPlatform', () => {
       const accessory = mockAccessory(device)
       platform.configureAccessory(accessory)
 
-      mockAPI.emit('didFinishLaunching')
-      await new Promise(resolve => setTimeout(resolve, 100))
+      await mockAPI.emit('didFinishLaunching')
 
       const internals = platform as unknown as {
         handleWebSocketUpdate: (payload: { id: string; power: string }) => void
@@ -1608,8 +1579,7 @@ describe('Service setup for all device types', () => {
         const accessory = mockAccessory(device)
         platform.configureAccessory(accessory)
         
-        mockAPI.emit('didFinishLaunching')
-        await new Promise(resolve => setTimeout(resolve, 100))
+        await mockAPI.emit('didFinishLaunching')
         
         const service = accessory.getService()
         expect(service.getCharacteristic).toHaveBeenCalledWith('On')
@@ -1630,8 +1600,7 @@ describe('Service setup for all device types', () => {
         const accessory = mockAccessory(device)
         platform.configureAccessory(accessory)
         
-        mockAPI.emit('didFinishLaunching')
-        await new Promise(resolve => setTimeout(resolve, 100))
+        await mockAPI.emit('didFinishLaunching')
         
         expect(accessory.getService).toHaveBeenCalledWith('Lightbulb')
         expect(accessory.getService).toHaveBeenCalledWith('MotionSensor')
@@ -1649,8 +1618,7 @@ describe('Service setup for all device types', () => {
       const accessory = mockAccessory(device)
       platform.configureAccessory(accessory)
       
-      mockAPI.emit('didFinishLaunching')
-      await new Promise(resolve => setTimeout(resolve, 100))
+      await mockAPI.emit('didFinishLaunching')
       
       const service = accessory.getService()
       expect(service.getCharacteristic).toHaveBeenCalledWith('On')
@@ -1670,8 +1638,7 @@ describe('Service setup for all device types', () => {
         const accessory = mockAccessory(device)
         platform.configureAccessory(accessory)
         
-        mockAPI.emit('didFinishLaunching')
-        await new Promise(resolve => setTimeout(resolve, 100))
+        await mockAPI.emit('didFinishLaunching')
         
         const service = accessory.getService()
         expect(service.getCharacteristic).toHaveBeenCalledWith('On')
@@ -1691,8 +1658,7 @@ describe('Service setup for all device types', () => {
         const accessory = mockAccessory(device)
         platform.configureAccessory(accessory)
         
-        mockAPI.emit('didFinishLaunching')
-        await new Promise(resolve => setTimeout(resolve, 100))
+        await mockAPI.emit('didFinishLaunching')
         
         const service = accessory.getService()
         expect(service.getCharacteristic).toHaveBeenCalledWith('On')
@@ -1719,8 +1685,7 @@ describe('Characteristic handlers for all device types', () => {
         const accessory = mockAccessory(device)
         platform.configureAccessory(accessory)
         
-        mockAPI.emit('didFinishLaunching')
-        await new Promise(resolve => setTimeout(resolve, 100))
+        await mockAPI.emit('didFinishLaunching')
         
         const service = accessory.getService()
         const onChar = service.getCharacteristic()
@@ -1743,8 +1708,7 @@ describe('Characteristic handlers for all device types', () => {
         const accessory = mockAccessory(device)
         platform.configureAccessory(accessory)
         
-        mockAPI.emit('didFinishLaunching')
-        await new Promise(resolve => setTimeout(resolve, 100))
+        await mockAPI.emit('didFinishLaunching')
         
         const service = accessory.getService()
         const onChar = service.getCharacteristic()
@@ -1781,8 +1745,7 @@ describe('Characteristic handlers for all device types', () => {
         const accessory = mockAccessory(device)
         platform.configureAccessory(accessory)
         
-        mockAPI.emit('didFinishLaunching')
-        await new Promise(resolve => setTimeout(resolve, 100))
+        await mockAPI.emit('didFinishLaunching')
         
         const service = accessory.getService()
         const brightnessChar = service.getCharacteristic()
@@ -1810,8 +1773,7 @@ describe('Characteristic handlers for all device types', () => {
         const accessory = mockAccessory(device)
         platform.configureAccessory(accessory)
         
-        mockAPI.emit('didFinishLaunching')
-        await new Promise(resolve => setTimeout(resolve, 100))
+        await mockAPI.emit('didFinishLaunching')
         
         const service = accessory.getService()
         const brightnessChar = service.getCharacteristic()
@@ -1854,8 +1816,7 @@ describe('Motion sensor functionality', () => {
     const accessory = mockAccessory(device)
     platform.configureAccessory(accessory)
     
-    mockAPI.emit('didFinishLaunching')
-    await new Promise(resolve => setTimeout(resolve, 100))
+    await mockAPI.emit('didFinishLaunching')
     
     // Platform calls getService('MotionSensor') first, then addService if not found
     expect(accessory.getService).toHaveBeenCalledWith('MotionSensor')
@@ -1875,8 +1836,7 @@ describe('Motion sensor functionality', () => {
     const accessory = mockAccessory(device)
     platform.configureAccessory(accessory)
     
-    mockAPI.emit('didFinishLaunching')
-    await new Promise(resolve => setTimeout(resolve, 100))
+    await mockAPI.emit('didFinishLaunching')
     
     const motionService = accessory.getService('MotionSensor', 'Motion Dimmer Motion')
     expect(motionService).toBeDefined()
@@ -1896,8 +1856,7 @@ describe('Motion sensor functionality', () => {
     const accessory = mockAccessory(device)
     platform.configureAccessory(accessory)
     
-    mockAPI.emit('didFinishLaunching')
-    await new Promise(resolve => setTimeout(resolve, 100))
+    await mockAPI.emit('didFinishLaunching')
     
     const motionService = accessory.getService('MotionSensor', 'Motion Dimmer Motion')
     expect(motionService).toBeDefined()
@@ -2133,8 +2092,7 @@ describe('Latency logging', () => {
     const accessory = mockAccessory(device)
     platform.configureAccessory(accessory)
     
-    mockAPI.emit('didFinishLaunching')
-    await new Promise(resolve => setTimeout(resolve, 100))
+    await mockAPI.emit('didFinishLaunching')
     
     const onChar = accessory.getService().getCharacteristic()
     const setHandler = onChar.on.mock.calls.find((call: [string, unknown]) => call[0] === 'set')?.[1] as
@@ -2161,8 +2119,7 @@ describe('Latency logging', () => {
     const accessory = mockAccessory(device)
     platform.configureAccessory(accessory)
     
-    mockAPI.emit('didFinishLaunching')
-    await new Promise(resolve => setTimeout(resolve, 100))
+    await mockAPI.emit('didFinishLaunching')
     
     const onChar = accessory.getService().getCharacteristic()
     const setHandlers = onChar.on.mock.calls.filter((call: [string, unknown]) => call[0] === 'set')
@@ -2191,8 +2148,7 @@ describe('Latency logging', () => {
     const accessory = mockAccessory(device)
     platform.configureAccessory(accessory)
     
-    mockAPI.emit('didFinishLaunching')
-    await new Promise(resolve => setTimeout(resolve, 100))
+    await mockAPI.emit('didFinishLaunching')
     
     const onChar = accessory.getService().getCharacteristic()
     const setHandler = onChar.on.mock.calls.find((call: [string, unknown]) => call[0] === 'set')?.[1] as
@@ -2237,8 +2193,7 @@ describe('Latency logging', () => {
     const accessory = mockAccessory(device)
     platform.configureAccessory(accessory)
     
-    mockAPI.emit('didFinishLaunching')
-    await new Promise(resolve => setTimeout(resolve, 100))
+    await mockAPI.emit('didFinishLaunching')
     
     const onChar = accessory.getService().getCharacteristic()
     const setHandler = onChar.on.mock.calls.find((call: [string, unknown]) => call[0] === 'set')?.[1] as
@@ -2419,8 +2374,7 @@ describeWithSqlite('PagerDuty signals', () => {
 
   const launch = async (config: LevitonConfig) => {
     const platform = new LevitonDecoraSmartPlatform(mocks.mockLog, config, mocks.mockAPI)
-    mocks.mockAPI.emit('didFinishLaunching')
-    await new Promise(resolve => setTimeout(resolve, 100))
+    await mocks.mockAPI.emit('didFinishLaunching')
     return platform as unknown as {
       refreshToken: () => Promise<unknown>
       lastRefreshFailureAt: number | null
