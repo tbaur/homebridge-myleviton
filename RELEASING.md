@@ -62,9 +62,27 @@ Publishing uses **npm Trusted Publishing (OIDC)** — there is no `NPM_TOKEN` se
 
 This link only needs to exist before the first Release PR is merged; it does not need to be reconfigured per release.
 
+## Grouped fixes and release timing
+
+A PR may group related fixes in one area, such as several fixes to how the plugin recovers from a dropped connection. Each PR still covers one area that can be reviewed and reverted on its own; unrelated changes go in separate PRs.
+
+The PR title is the most important change in the PR. When the PR is squash-merged, replace GitHub's default squash body with every other user-visible change, each as its own Conventional Commit line, with a blank line between entries. release-please reads each one and writes its own changelog line, and only reads them at the bottom of the commit message ([release-please: multiple changes in one commit](https://github.com/googleapis/release-please#what-if-my-pr-contains-multiple-fixes-or-features)):
+
+```text
+fix: stop polls and reconnects from showing the wrong state
+
+fix: keep the connectivity sensor steady through quick reconnects
+
+fix: check device status from the REST API before showing it
+```
+
+Leave the squash commit body empty when the PR has one change.
+
+A release happens when the Release PR is merged, not when a code PR is merged. release-please adds each merged change to the open Release PR. To ship several fixes as one release, merge their PRs as each one is ready, and merge the Release PR after the last one is in. Each time release-please updates the Release PR, its held checks need approving again (see [Approve the Release PR checks](#approve-the-release-pr-checks)).
+
 ## Notes
 
-- **PR titles drive releases.** With squash merges, the PR title becomes the commit release-please reads. `chore:`/`docs:`/`ci:` titles intentionally produce no release.
+- **PR titles drive releases.** With squash merges, the PR title becomes the commit release-please reads, along with any extra Conventional Commit lines in the squash body (see [Grouped fixes and release timing](#grouped-fixes-and-release-timing)). `chore:`/`docs:`/`ci:` titles intentionally produce no release.
 - **The Release PR's checks wait for approval.** They do not run on their own, and go red if the PR is merged first. See [Approve the Release PR checks](#approve-the-release-pr-checks). The code was already tested on its own PR, and the `publish` job builds, lints and tests again before publishing, so nothing ships untested.
 - **Version source of truth** is `.release-please-manifest.json`. The `package.json` version is owned by release-please and is not hand-edited.
 - Behavior is configured in `release-please-config.json`.
