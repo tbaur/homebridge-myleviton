@@ -15,7 +15,7 @@ import { DiagnosticsCollector } from './diagnostics/collector'
 import type { DiagnosticsReaders, DeviceGauges } from './diagnostics/collector'
 import { createStructuredLogger, StructuredLogger } from './utils/logger'
 import { sanitizeError, sanitizeHapName, isValidHapName } from './utils/sanitizers'
-import { clampLevel, readDeviceState, validateConfig as validateConfigSchema } from './utils/validators'
+import { clampLevel, isRecord, readDeviceState, validateConfig as validateConfigSchema } from './utils/validators'
 import type { DeviceStateRead } from './utils/validators'
 import { AuthenticationError, ConfigurationError, ApiResponseError, TimeoutError } from './errors'
 import type {
@@ -30,6 +30,7 @@ import type {
 } from './types'
 import type {
   CharacteristicRef,
+  CharacteristicSetListener,
   HAPModule,
   HAPService,
   HomebridgeAPI,
@@ -62,7 +63,9 @@ import type { LevitonSignals } from './platform/leviton-signals'
  */
 function readPluginVersion(): string {
   try {
-    return (require('../package.json').version as string) || 'unknown'
+    const pkg: unknown = require('../package.json')
+    const version = isRecord(pkg) ? pkg.version : undefined
+    return typeof version === 'string' && version !== '' ? version : 'unknown'
   } catch {
     return 'unknown'
   }
@@ -212,7 +215,7 @@ function countOf(count: number, one: string, many: string): string {
 
 /** A serial as the plugin compares it: trimmed and upper case. */
 function normalizeSerial(serial: unknown): string {
-  return String(serial ?? '').trim().toUpperCase()
+  return typeof serial === 'string' || typeof serial === 'number' ? String(serial).trim().toUpperCase() : ''
 }
 
 /** The strings in a config list, in upper case; anything else in it, or a value that is not a list, is skipped. */
@@ -452,12 +455,20 @@ export class LevitonDecoraSmartPlatform {
       })
     }
 
-    // Initialize on Homebridge launch
+    // Initialize on Homebridge launch. Homebridge ignores what the listener
+    // returns; the promise never rejects, and test doubles wait on it.
+    // eslint-disable-next-line @typescript-eslint/no-misused-promises
     api.on('didFinishLaunching', async () => {
-      this.signals?.start()
-      await this.initialize()
-      if (this.discoveryComplete) {
-        this.startDiagnostics()
+      try {
+        this.signals?.start()
+        await this.initialize()
+        if (this.discoveryComplete) {
+          this.startDiagnostics()
+        }
+      } catch (err) {
+        // initialize() handles its own failures; this keeps anything else
+        // from becoming an unhandled rejection that stops Homebridge.
+        this.log.error(`Startup failed: ${sanitizeError(err)}`)
       }
     })
     
@@ -1420,7 +1431,7 @@ export class LevitonDecoraSmartPlatform {
    * @returns True when a name changed and the cache file needs rewriting
    */
   private normalizeCachedAccessoryNames(accessory: PlatformAccessory): boolean {
-    const cachedDevice = accessory.context?.device as DeviceInfo | undefined
+    const cachedDevice = accessory.context?.device
     const sourceName =
       (typeof accessory.displayName === 'string' && accessory.displayName) ||
       cachedDevice?.name ||
@@ -1580,7 +1591,7 @@ export class LevitonDecoraSmartPlatform {
         this.log.info(removalOn
           ? `"${accessory.displayName}" is no longer in your My Leviton account. It stays in HomeKit for now and is removed at a startup at least 24 hours from now if it is still missing.`
           : `"${accessory.displayName}" is no longer in your My Leviton account. It stays in HomeKit because removeMissingDevices is off; remove it in the Homebridge settings if the device is gone.`)
-      } else if (now - (missingSince as number) >= MISSING_DEVICE_GRACE_MS) {
+      } else if (now - missingSince >= MISSING_DEVICE_GRACE_MS) {
         due.push(accessory)
       }
     }
@@ -1924,22 +1935,25 @@ export class LevitonDecoraSmartPlatform {
   }
 
   /**
-   * Creates the On set handler
+   * Creates the On set handler. HAP ignores what a set handler returns; the
+   * returned promise resolves when the write is finished, never rejects, and
+   * lets tests wait for the write.
    */
-  // HAP-NodeJS set handlers are loosely typed; narrow at the implementation boundary.
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  private createPowerSetter(device: DeviceInfo): any {
-    return (value: boolean, callback: (err?: Error) => void): Promise<void> =>
+  private createPowerSetter(device: DeviceInfo): CharacteristicSetListener {
+    // eslint-disable-next-line @typescript-eslint/no-misused-promises
+    return (value, callback) =>
       this.queueDeviceWrite(device, { power: value ? POWER_ON : POWER_OFF }, callback)
   }
 
   /**
-   * Creates the Brightness (or fan RotationSpeed) set handler
+   * Creates the Brightness (or fan RotationSpeed) set handler. HAP has already
+   * checked that the value is a number in the characteristic's range.
    */
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  private createLevelSetter(device: DeviceInfo): any {
-    return (value: number, callback: (err?: Error) => void): Promise<void> =>
-      this.queueDeviceWrite(device, { level: value }, callback)
+  private createLevelSetter(device: DeviceInfo): CharacteristicSetListener {
+    // Returns a promise that never rejects, as createPowerSetter does.
+    // eslint-disable-next-line @typescript-eslint/no-misused-promises
+    return (value, callback) =>
+      this.queueDeviceWrite(device, { level: Number(value) }, callback)
   }
 
   /**
@@ -2199,7 +2213,10 @@ export class LevitonDecoraSmartPlatform {
     })
     let onAbort: () => void = () => {}
     const cancelled = new Promise<never>((_, reject) => {
-      onAbort = () => reject(controller.signal.reason)
+      onAbort = () => {
+        const reason: unknown = controller.signal.reason
+        reject(reason instanceof Error ? reason : new Error('HomeKit write cancelled'))
+      }
       controller.signal.addEventListener('abort', onAbort, { once: true })
     })
     const pending = operation(controller.signal)
@@ -2269,7 +2286,12 @@ export class LevitonDecoraSmartPlatform {
       }
       const onAbort = (): void => {
         this.signInWaiters.delete(waiter)
-        reject(signal.reason instanceof TimeoutError ? new Error(`${NOT_SIGNED_IN_MESSAGE}: the sign-in did not finish in time`) : signal.reason)
+        const reason: unknown = signal.reason
+        if (reason instanceof TimeoutError) {
+          reject(new Error(`${NOT_SIGNED_IN_MESSAGE}: the sign-in did not finish in time`))
+        } else {
+          reject(reason instanceof Error ? reason : new Error(NOT_SIGNED_IN_MESSAGE))
+        }
       }
       if (signal.aborted) {
         onAbort()
@@ -2790,11 +2812,11 @@ export class LevitonDecoraSmartPlatform {
     const workerCount = Math.min(POLL_DEVICE_CONCURRENCY, pollTargets.length)
     let nextIndex = 0
 
+    // Workers share one index, so fan-out stays bounded while requests run in parallel.
+    const takeNextTarget = (): DeviceInfo | undefined => pollTargets[nextIndex++]
     const workers = Array.from({ length: workerCount }, async () => {
-      // Shared index keeps worker fan-out bounded while still parallelizing requests.
-      while (nextIndex < pollTargets.length) {
-        const currentIndex = nextIndex++
-        await pollSingleDevice(pollTargets[currentIndex])
+      for (let target = takeNextTarget(); target !== undefined; target = takeNextTarget()) {
+        await pollSingleDevice(target)
       }
     })
 
@@ -3102,7 +3124,7 @@ export class LevitonDecoraSmartPlatform {
       if (accessory.context?.connectivity) {
         continue
       }
-      const device = accessory.context?.device as DeviceInfo | undefined
+      const device = accessory.context?.device
       if (!device?.model) {
         continue
       }

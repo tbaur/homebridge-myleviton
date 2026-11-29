@@ -304,11 +304,14 @@ export declare class LevitonDecoraSmartPlatform {
     private syncServiceName;
     private syncExistingServiceNames;
     /**
-     * Creates the On set handler
+     * Creates the On set handler. HAP ignores what a set handler returns; the
+     * returned promise resolves when the write is finished, never rejects, and
+     * lets tests wait for the write.
      */
     private createPowerSetter;
     /**
-     * Creates the Brightness (or fan RotationSpeed) set handler
+     * Creates the Brightness (or fan RotationSpeed) set handler. HAP has already
+     * checked that the value is a number in the characteristic's range.
      */
     private createLevelSetter;
     /**

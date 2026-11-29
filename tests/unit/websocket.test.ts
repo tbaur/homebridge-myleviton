@@ -63,7 +63,7 @@ class MockWebSocket extends EventEmitter {
 // Mock the ws module before importing
 jest.mock('ws', () => MockWebSocket)
 
-import { LevitonWebSocket, createWebSocket, formatDuration } from '../../src/api/websocket'
+import { LevitonWebSocket, createWebSocket, formatDuration, rawDataToText } from '../../src/api/websocket'
 import type { LoginResponse } from '../../src/types'
 
 describe('LevitonWebSocket', () => {
@@ -106,7 +106,13 @@ describe('LevitonWebSocket', () => {
     jest.useRealTimers()
   })
 
-  const getLastMockInstance = () => MockWebSocket.instances[MockWebSocket.instances.length - 1]
+  const getLastMockInstance = (): MockWebSocket => {
+    const instance = MockWebSocket.instances[MockWebSocket.instances.length - 1]
+    if (!instance) {
+      throw new Error('No WebSocket was opened')
+    }
+    return instance
+  }
 
   describe('constructor', () => {
     it('should create WebSocket with config', () => {
@@ -354,6 +360,37 @@ describe('LevitonWebSocket', () => {
       })
 
       expect(mockCallback).toHaveBeenCalledWith({ id: 'dev1', power: 'ON' })
+      ws.close()
+    })
+
+    it('ignores a notification whose device id is not a string or number', () => {
+      const ws = new LevitonWebSocket(loginResponse, devices, mockCallback, mockLogger)
+
+      ws.connect()
+      const mock = getLastMockInstance()
+      mock.triggerOpen()
+      mock.triggerMessage({
+        type: 'notification',
+        notification: { modelId: { id: 'dev1' }, data: { power: 'ON' } },
+      })
+
+      expect(mockCallback).not.toHaveBeenCalled()
+      ws.close()
+    })
+
+    it('reads a notification that arrives as an ArrayBuffer', () => {
+      const ws = new LevitonWebSocket(loginResponse, devices, mockCallback, mockLogger)
+
+      ws.connect()
+      const mock = getLastMockInstance()
+      mock.triggerOpen()
+      const bytes = Buffer.from(JSON.stringify({
+        type: 'notification',
+        notification: { modelId: 'dev1', data: { power: 'OFF' } },
+      }))
+      mock.emit('message', bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength))
+
+      expect(mockCallback).toHaveBeenCalledWith(expect.objectContaining({ id: 'dev1', power: 'OFF' }))
       ws.close()
     })
 
@@ -1265,7 +1302,13 @@ describe('LevitonWebSocket load balancer logging', () => {
 
   const infoLines = () => logger.info.mock.calls.map(call => String(call[0]))
   const debugLines = () => logger.debug.mock.calls.map(call => String(call[0]))
-  const lastSocket = () => MockWebSocket.instances[MockWebSocket.instances.length - 1]
+  const lastSocket = (): MockWebSocket => {
+    const instance = MockWebSocket.instances[MockWebSocket.instances.length - 1]
+    if (!instance) {
+      throw new Error('No WebSocket was opened')
+    }
+    return instance
+  }
   const runLookup = (opts: object = {}) => new Promise<unknown[]>(resolve => {
     lastSocket().options?.lookup?.('my.leviton.com', opts, (...args: unknown[]) => resolve(args))
   })
@@ -1380,5 +1423,17 @@ describe('LevitonWebSocket load balancer logging', () => {
     expect(formatDuration(45_000)).toBe('45s')
     expect(formatDuration(725_000)).toBe('12m 5s')
     expect(formatDuration(11_520_000)).toBe('3h 12m')
+  })
+})
+
+describe('rawDataToText', () => {
+  it('reads a Buffer, an ArrayBuffer and a list of fragments as the same text', () => {
+    const text = '{"type":"status","status":"ready"}'
+    const buffer = Buffer.from(text)
+    const arrayBuffer = buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength)
+
+    expect(rawDataToText(buffer)).toBe(text)
+    expect(rawDataToText(arrayBuffer)).toBe(text)
+    expect(rawDataToText([buffer.subarray(0, 10), buffer.subarray(10)])).toBe(text)
   })
 })

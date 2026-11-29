@@ -102,7 +102,7 @@ describe('API client against the fake Leviton server', () => {
 
     const writes = fake.requests.filter(request => request.route === 'setDevice')
     expect(writes).toHaveLength(1)
-    expect(writes[0].body).toEqual({ power: 'ON', brightness: 60 })
+    expect(writes[0]?.body).toEqual({ power: 'ON', brightness: 60 })
     expect(fake.devices.get(1001)).toMatchObject({ power: 'ON', brightness: 60 })
   })
 })

@@ -15,6 +15,7 @@ exports.validateToken = validateToken;
 exports.validatePowerState = validatePowerState;
 exports.validateBrightness = validateBrightness;
 exports.clampLevel = clampLevel;
+exports.isRecord = isRecord;
 exports.readDeviceState = readDeviceState;
 exports.parseTimestamp = parseTimestamp;
 exports.validateConfig = validateConfig;
@@ -133,6 +134,10 @@ function clampLevel(value, min, max) {
         return min;
     }
     return Math.min(max, Math.max(min, value));
+}
+/** True for a plain JSON object (not null and not an array). */
+function isRecord(value) {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 /**
  * Reads the state fields of a Leviton status answer (REST), keeping only

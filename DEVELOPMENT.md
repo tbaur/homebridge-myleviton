@@ -70,9 +70,10 @@ homebridge-myleviton/
 │       └── smoke.test.ts
 ├── config.schema.json    # Homebridge UI configuration schema
 ├── package.json          # Dependencies and scripts
-├── tsconfig.json         # TypeScript configuration
+├── tsconfig.json         # TypeScript configuration (builds src)
+├── tsconfig.test.json    # Strict type check of src and tests; used by Jest and ESLint
 ├── jest.config.js        # Test configuration
-├── eslint.config.js      # Linting rules (ESLint v9 flat config)
+├── eslint.config.js      # Linting rules (flat config, type-aware)
 └── docs/                 # Additional documentation
 ```
 
@@ -212,8 +213,9 @@ npm run clean           # Remove dist/
 npm test              # Run all tests with coverage
 npm run test:unit     # Run TypeScript unit tests only
 npm run test:watch    # Watch mode
-npm run lint          # ESLint check
+npm run lint          # ESLint check, with type-aware rules
 npm run lint:fix      # Auto-fix lint issues
+npm run typecheck     # Strict type check of src and tests
 ```
 
 ### Test Structure
@@ -425,19 +427,15 @@ sudo npm install -g homebridge-myleviton@3.0.0
 ### GitHub Actions
 
 `.github/workflows/test.yml` runs on push/PR (see the workflow for the current Node.js matrix):
-- TypeScript compilation
-- Linting
+- TypeScript compilation, and a check that the committed `dist/` matches it
+- Linting (type-aware)
+- Strict type check of src and tests (`npm run typecheck`)
 - Tests with coverage
 - Security audit
 
 ### Release Process
 
-1. Update `CHANGELOG.md`
-2. Bump version in `package.json`
-3. Run `npm run build` and `npm test`
-4. Commit and push
-5. `npm publish` (manual)
-6. Create GitHub release with tag
+Releases are automated with release-please and published from CI. See [RELEASING.md](RELEASING.md).
 
 ## Dependencies
 

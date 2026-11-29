@@ -14,17 +14,9 @@ module.exports = {
   
   // Transform settings
   transform: {
+    // Tests compile with the same strict settings as src (see tsconfig.test.json).
     '^.+\\.tsx?$': ['ts-jest', {
-      tsconfig: {
-        // Override strict settings for tests
-        strict: false,
-        noImplicitAny: false,
-        esModuleInterop: true,
-        allowSyntheticDefaultImports: true,
-        // TS 6 no longer auto-includes @types packages into the compilation;
-        // declare Jest/Node globals explicitly for test typechecking.
-        types: ['jest', 'node'],
-      },
+      tsconfig: '<rootDir>/tsconfig.test.json',
     }],
   },
   

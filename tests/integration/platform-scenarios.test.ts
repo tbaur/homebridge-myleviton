@@ -55,6 +55,7 @@ jest.mock('../../src/api/websocket', () => {
 import { LevitonDecoraSmartPlatform, registerPlatform } from '../../src/platform'
 import type { LevitonConfig } from '../../src/types'
 import { FAKE_EMAIL, FAKE_PASSWORD, FakeLeviton, placeholderDevice, startFakeLeviton } from '../support/fake-leviton'
+import type { FakeAccount } from '../support/fake-leviton'
 import { HAP_STATUS, createHomebridgeDouble, fakeHap, homekitWrite, serviceOf } from '../support/homebridge-double'
 import type { HomebridgeDouble } from '../support/homebridge-double'
 import { waitFor } from '../support/wait-for'
@@ -151,6 +152,15 @@ describe('platform against the fake Leviton server', () => {
     return accessory
   }
 
+  /** A fake account by position, for tests that change one. */
+  function accountAt(index: number): FakeAccount {
+    const account = fake.accounts[index]
+    if (!account) {
+      throw new Error(`The fake server has no account ${index}`)
+    }
+    return account
+  }
+
   function logged(level: 'info' | 'warn' | 'error', text: string): boolean {
     return homebridge.lines.some(line => line.level === level && line.message.includes(text))
   }
@@ -245,7 +255,7 @@ describe('platform against the fake Leviton server', () => {
 
     const writes = fake.requests.filter(request => request.route === 'setDevice')
     expect(writes).toHaveLength(1)
-    expect(writes[0].body).toEqual({ power: 'ON', brightness: 60 })
+    expect(writes[0]?.body).toEqual({ power: 'ON', brightness: 60 })
   })
 
   it('tells HomeKit when Leviton refuses a write', async () => {
@@ -403,7 +413,7 @@ describe('platform against the fake Leviton server', () => {
     })
 
     it('stops polling, until the next startup, an unlisted device that Leviton does not know', async () => {
-      fake.accounts[0].residenceIds = [100, 101]
+      accountAt(0).residenceIds = [100, 101]
       fake.setResidence(1002, 101)
       await startPlatform()
       fake.devices.delete(1002)
@@ -422,7 +432,7 @@ describe('platform against the fake Leviton server', () => {
     })
 
     it('keeps polling an unlisted device that Leviton refuses, even with a new token', async () => {
-      fake.accounts[0].residenceIds = [100, 101]
+      accountAt(0).residenceIds = [100, 101]
       fake.setResidence(1002, 101)
       await startPlatform()
       // Residence 101's list fails (all three attempts), so Zone Two is kept and polled.
@@ -513,7 +523,7 @@ describe('platform against the fake Leviton server', () => {
     })
 
     it('keeps accessories, unmarked, when one residence answers with an empty list', async () => {
-      fake.accounts[0].residenceIds = [100, 101]
+      accountAt(0).residenceIds = [100, 101]
       fake.setResidence(1002, 101)
       await startPlatform()
       fake.failNext('devices', { status: 200, body: '[]', path: '/api/Residences/101/iotSwitches' })
@@ -581,7 +591,7 @@ describe('platform against the fake Leviton server', () => {
       }
 
       async function startWithTwoResidences(): Promise<void> {
-        fake.accounts[0].residenceIds = [100, 101]
+        accountAt(0).residenceIds = [100, 101]
         fake.setResidence(1002, 101)
         await startPlatform()
       }
@@ -631,8 +641,8 @@ describe('platform against the fake Leviton server', () => {
 
       it('when an account has no residences', async () => {
         await startWithTwoAccounts()
-        fake.accounts[1].primaryResidenceId = null
-        fake.accounts[1].residenceIds = []
+        accountAt(1).primaryResidenceId = null
+        accountAt(1).residenceIds = []
         await expectZoneTwoKeptUnmarked()
       })
 
@@ -664,7 +674,7 @@ describe('platform against the fake Leviton server', () => {
       await launching
 
       expect(writesTo(1002)).toHaveLength(1)
-      expect(writesTo(1002)[0].body).toEqual({ power: 'ON' })
+      expect(writesTo(1002)[0]?.body).toEqual({ power: 'ON' })
       expect(fake.devices.get(1002)?.power).toBe('ON')
       expect(fake.count('login') - loginsBefore).toBe(1)
     })
@@ -941,7 +951,7 @@ describe('platform against the fake Leviton server', () => {
       await level
 
       const writes = fake.requests.filter(request => request.route === 'setDevice')
-      expect(writes[writes.length - 1].body).toEqual({ power: 'ON', brightness: 30 })
+      expect(writes.at(-1)?.body).toEqual({ power: 'ON', brightness: 30 })
     })
 
     it('sends OFF alone when it replaces a running level write', async () => {
@@ -955,7 +965,7 @@ describe('platform against the fake Leviton server', () => {
       await level
 
       const writes = fake.requests.filter(request => request.route === 'setDevice')
-      expect(writes[writes.length - 1].body).toEqual({ power: 'OFF' })
+      expect(writes.at(-1)?.body).toEqual({ power: 'OFF' })
     })
 
     it('does not carry OFF into a level write that replaces it', async () => {
@@ -969,7 +979,7 @@ describe('platform against the fake Leviton server', () => {
       await off
 
       const writes = fake.requests.filter(request => request.route === 'setDevice')
-      expect(writes[writes.length - 1].body).toEqual({ brightness: 30 })
+      expect(writes.at(-1)?.body).toEqual({ brightness: 30 })
     })
 
     it('accepts the re-read after a failed write that Leviton applied anyway', async () => {

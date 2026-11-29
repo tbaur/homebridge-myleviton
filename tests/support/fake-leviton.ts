@@ -21,6 +21,7 @@
 import http from 'node:http'
 import type { AddressInfo, Socket } from 'node:net'
 import WebSocket, { WebSocketServer } from 'ws'
+import { rawDataToText } from '../../src/api/websocket'
 
 export const FAKE_EMAIL = 'user@example.com'
 export const FAKE_PASSWORD = 'test-password'
@@ -565,7 +566,7 @@ export class FakeLeviton {
     ws.on('message', raw => {
       let message: { token?: { id?: unknown }; type?: unknown; subscription?: { modelId?: unknown } }
       try {
-        message = JSON.parse(String(raw))
+        message = JSON.parse(rawDataToText(raw))
       } catch {
         return
       }
@@ -579,8 +580,9 @@ export class FakeLeviton {
       }
       // Only a socket that signed in can subscribe.
       const subscribed = this.socketSubscriptions.get(ws)
-      if (subscribed && message.type === 'subscribe' && message.subscription?.modelId !== undefined) {
-        subscribed.add(String(message.subscription.modelId))
+      const modelId = message.subscription?.modelId
+      if (subscribed && message.type === 'subscribe' && (typeof modelId === 'string' || typeof modelId === 'number')) {
+        subscribed.add(String(modelId))
       }
     })
   }

@@ -104,7 +104,7 @@ describe('LevitonApiClient', () => {
       const result = await client.getResidentialPermissions('person1', 'token123')
 
       expect(result).toHaveLength(1)
-      expect(result[0].residentialAccountId).toBe('acc1')
+      expect(result[0]?.residentialAccountId).toBe('acc1')
     })
 
     it('should throw on invalid person ID', async () => {
@@ -147,7 +147,7 @@ describe('LevitonApiClient', () => {
       const result = await client.getDevices('res1', 'token123')
 
       expect(result).toHaveLength(2)
-      expect(result[0].name).toBe('Light 1')
+      expect(result[0]?.name).toBe('Light 1')
     })
   })
 
@@ -643,7 +643,7 @@ describe('LevitonApiClient', () => {
       mockFetch.mockResolvedValue({
         ok: true,
         status: 200,
-        text: async () => JSON.stringify({ power: 'ON' }),
+        text: () => Promise.resolve(JSON.stringify({ power: 'ON' })),
       })
 
       await expect(metricsClient.setPower('dev1', 'token123', true)).rejects.toThrow(ApiResponseError)
@@ -793,7 +793,7 @@ describe('Leviton HTTP redirects and body limits', () => {
   })
 
   it('refuses a declared content-length over the cap without reading the body', async () => {
-    const text = jest.fn(async () => 'x'.repeat(100))
+    const text = jest.fn(() => Promise.resolve('x'.repeat(100)))
     await expect(readBoundedText({
       headers: { get: (name: string) => (name === 'content-length' ? String(MAX_RESPONSE_BYTES + 1) : null) },
       text,
@@ -808,12 +808,12 @@ describe('Leviton HTTP redirects and body limits', () => {
       headers: { get: () => null },
       body: {
         getReader: () => ({
-          read: async () => {
+          read: () => {
             reads += 1
             if (reads === 1) {
-              return { done: false, value: new Uint8Array(MAX_RESPONSE_BYTES + 1) }
+              return Promise.resolve({ done: false, value: new Uint8Array(MAX_RESPONSE_BYTES + 1) })
             }
-            return { done: true, value: undefined }
+            return Promise.resolve({ done: true, value: undefined })
           },
           releaseLock,
         }),
@@ -826,18 +826,57 @@ describe('Leviton HTTP redirects and body limits', () => {
     expect(response.text).not.toHaveBeenCalled()
   })
 
+  it('refuses a streamed chunk that is not bytes', async () => {
+    const releaseLock = jest.fn()
+    const response = {
+      headers: { get: () => null },
+      body: {
+        getReader: () => ({
+          read: () => Promise.resolve({ done: false, value: 'not bytes' }),
+          releaseLock,
+        }),
+      },
+      text: jest.fn(),
+    } as unknown as Response
+
+    await expect(readBoundedText(response)).rejects.toThrow(ApiParseError)
+    expect(releaseLock).toHaveBeenCalled()
+  })
+
+  it('reads a streamed body in several chunks', async () => {
+    // Small Buffers share Node's pool, so each chunk starts partway into a
+    // larger ArrayBuffer; reading the whole ArrayBuffer would add pool bytes.
+    const chunks = [Buffer.from('{"power":'), Buffer.from('"ON"}')]
+    expect(chunks.some(chunk => chunk.byteOffset > 0)).toBe(true)
+    const response = {
+      headers: { get: () => null },
+      body: {
+        getReader: () => ({
+          read: () => {
+            const value = chunks.shift()
+            return Promise.resolve(value ? { done: false, value } : { done: true, value: undefined })
+          },
+          releaseLock: jest.fn(),
+        }),
+      },
+      text: jest.fn(),
+    } as unknown as Response
+
+    await expect(readBoundedText(response)).resolves.toBe('{"power":"ON"}')
+  })
+
   it('accepts a body at the cap', async () => {
     const text = 'a'.repeat(32)
     await expect(readBoundedText({
       headers: { get: () => null },
-      text: async () => text,
+      text: () => Promise.resolve(text),
     } as unknown as Response)).resolves.toBe(text)
   })
 
   it('refuses a text() fallback body over the cap', async () => {
     await expect(readBoundedText({
       headers: { get: () => null },
-      text: async () => 'x'.repeat(MAX_RESPONSE_BYTES + 1),
+      text: () => Promise.resolve('x'.repeat(MAX_RESPONSE_BYTES + 1)),
     } as unknown as Response)).rejects.toThrow(/byte limit/)
   })
 })

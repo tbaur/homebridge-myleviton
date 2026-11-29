@@ -149,26 +149,31 @@ export async function readBoundedText(response: Response): Promise<string> {
   }
 
   const reader = body.getReader()
-  const chunks: Uint8Array[] = []
+  const chunks: Buffer[] = []
   let total = 0
 
   try {
     for (;;) {
-      const { done, value } = await reader.read()
-      if (done || value === undefined) {
+      const result = await reader.read()
+      const chunk: unknown = result.value
+      if (result.done || chunk === undefined) {
         break
       }
-      total += value.byteLength
+      // isView, not instanceof: fetch's chunks can come from another realm.
+      if (!ArrayBuffer.isView(chunk)) {
+        throw new ApiParseError('Leviton sent a response body that is not bytes')
+      }
+      total += chunk.byteLength
       if (total > MAX_RESPONSE_BYTES) {
         throw responseTooLarge()
       }
-      chunks.push(value)
+      chunks.push(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength))
     }
   } finally {
     reader.releaseLock?.()
   }
 
-  return Buffer.concat(chunks.map((chunk) => Buffer.from(chunk))).toString('utf8')
+  return Buffer.concat(chunks).toString('utf8')
 }
 
 /**
@@ -384,19 +389,19 @@ export class LevitonApiClient {
       // Retry only transient failures (network, timeout, 5xx). Auth (401/403)
       // and rate-limit (429) errors are surfaced immediately so the platform's
       // token-refresh path and the caller can react without blocking here.
-      let lastAttemptError: unknown
+      let lastAttempt: { error: unknown } | undefined
       const data = await withRetry<T>(
         async () => {
           // Checked per attempt, after the backoff delay, so a retry never
           // starts after the caller gave up or no longer wants it.
           throwIfAborted(signal, this.config.timeout)
-          if (lastAttemptError !== undefined && !canRetry()) {
-            throw lastAttemptError
+          if (lastAttempt && !canRetry()) {
+            throw lastAttempt.error
           }
           try {
             return await this.fetchAndParse<T>(url, options, debugLog, signal)
           } catch (error) {
-            lastAttemptError = error
+            lastAttempt = { error }
             throw error
           }
         },

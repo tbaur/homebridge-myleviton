@@ -34,7 +34,7 @@ describe('RequestDeduplicator', () => {
 
   it('starts a new request after the previous one finished', async () => {
     const deduplicator = new RequestDeduplicator()
-    const fn = jest.fn(async () => 'result')
+    const fn = jest.fn(() => Promise.resolve('result'))
 
     await deduplicator.execute('key', fn)
     await deduplicator.execute('key', fn)

@@ -15,7 +15,7 @@ import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
 import { LevitonDecoraSmartPlatform, registerPlatform } from '../../src/platform'
-import type { LevitonConfig, LogLevel } from '../../src/types'
+import type { LevitonConfig } from '../../src/types'
 import type { HomebridgeAPI, PlatformAccessory } from '../../src/types/hap'
 
 // The platform deletes an old state file from its storage directory at
@@ -51,7 +51,7 @@ const mockCharacteristic = (): MockCharacteristic => ({
   removeAllListeners: jest.fn().mockReturnThis(),
   updateValue: jest.fn().mockReturnThis(),
   setProps: jest.fn().mockReturnThis(),
-  value: false as boolean | number,
+  value: false,
 })
 
 interface MockServiceShape {
@@ -204,7 +204,7 @@ const validConfig: LevitonConfig = {
   name: 'My Leviton',
   email: 'test@example.com',
   password: 'testpassword123',
-  loglevel: 'info' as LogLevel,
+  loglevel: 'info',
 }
 
 // Helper to setup common mocks
@@ -277,6 +277,16 @@ describe('LevitonDecoraSmartPlatform', () => {
       expect(platform).toBeDefined()
       expect(mockAPI.on).toHaveBeenCalledWith('didFinishLaunching', expect.any(Function))
       expect(mockAPI.on).toHaveBeenCalledWith('shutdown', expect.any(Function))
+    })
+
+    it('logs a startup failure instead of rejecting the launch listener', async () => {
+      const platform = new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
+      // Private method, replaced to fail in a way initialize() never does today.
+      const internals = platform as unknown as { initialize: () => Promise<void> }
+      jest.spyOn(internals, 'initialize').mockRejectedValue(new Error('unexpected'))
+
+      await expect(mockAPI.emit('didFinishLaunching')).resolves.toBeUndefined()
+      expect(mockLog).toHaveBeenCalledWith(expect.stringContaining('Startup failed: unexpected'))
     })
 
     it('starts when the Homebridge storage directory cannot be read', () => {
@@ -436,7 +446,7 @@ describe('LevitonDecoraSmartPlatform', () => {
         updateDisplayName,
       }
 
-      platform.configureAccessory(accessory as unknown as ReturnType<typeof mockAccessory>)
+      platform.configureAccessory(accessory)
 
       expect(updateDisplayName).toHaveBeenCalledWith('Primary Bedroom Sconce 1')
       expect(accessory.displayName).toBe('Primary Bedroom Sconce 1')
@@ -811,7 +821,7 @@ describe('LevitonDecoraSmartPlatform', () => {
       platform.configureAccessory(mockAccessory(device))
 
       const connectivity = mockAccessory({ id: 'conn', name: 'Cloud Connectivity', model: '', serial: '' })
-      connectivity.context = { connectivity: true } as unknown as typeof connectivity.context
+      connectivity.context = { connectivity: true }
       platform.configureAccessory(connectivity)
 
       await mockAPI.emit('didFinishLaunching')
@@ -969,7 +979,7 @@ describe('LevitonDecoraSmartPlatform', () => {
       expect(mockLog).toHaveBeenCalledWith(expect.stringContaining('Could not sign in to My Leviton'))
       
       // Emit shutdown to clear the pending retry timer so the test doesn't leak it.
-      mockAPI.emit('shutdown')
+      await mockAPI.emit('shutdown')
     })
 
     it('should exclude devices by model', async () => {
@@ -1329,7 +1339,7 @@ describe('LevitonDecoraSmartPlatform', () => {
 
     const healthLines = () =>
       mockLog.mock.calls.filter(
-        (call: unknown[]) => typeof call[0] === 'string' && (call[0] as string).startsWith('Health:'),
+        (call: unknown[]) => typeof call[0] === 'string' && (call[0]).startsWith('Health:'),
       )
 
     it('emits no diagnostics output when diagnosticsInterval is 0 (default)', async () => {
@@ -1342,7 +1352,7 @@ describe('LevitonDecoraSmartPlatform', () => {
 
       expect(
         mockLog.mock.calls.some(
-          (call: unknown[]) => typeof call[0] === 'string' && (call[0] as string).includes('Diagnostics start'),
+          (call: unknown[]) => typeof call[0] === 'string' && (call[0]).includes('Diagnostics start'),
         ),
       ).toBe(false)
       expect(healthLines().length).toBe(0)
@@ -1367,7 +1377,7 @@ describe('LevitonDecoraSmartPlatform', () => {
 
       expect(
         mockLog.mock.calls.some(
-          (call: unknown[]) => typeof call[0] === 'string' && (call[0] as string).includes('Diagnostics start'),
+          (call: unknown[]) => typeof call[0] === 'string' && (call[0]).includes('Diagnostics start'),
         ),
       ).toBe(true)
 
@@ -1400,7 +1410,7 @@ describe('LevitonDecoraSmartPlatform', () => {
 
       const startLine = mockLog.mock.calls.find(
         (call: unknown[]) =>
-          typeof call[0] === 'string' && (call[0] as string).includes('Diagnostics start'),
+          typeof call[0] === 'string' && (call[0]).includes('Diagnostics start'),
       )?.[0] as string | undefined
 
       expect(startLine).toBeDefined()
@@ -1433,7 +1443,7 @@ describe('LevitonDecoraSmartPlatform', () => {
 
       expect(
         mockLog.mock.calls.some(
-          (call: unknown[]) => typeof call[0] === 'string' && (call[0] as string).includes('Diagnostics stop'),
+          (call: unknown[]) => typeof call[0] === 'string' && (call[0]).includes('Diagnostics stop'),
         ),
       ).toBe(true)
       expect(internals.diagnosticsTimer).toBeNull()
@@ -1467,7 +1477,7 @@ describe('LevitonDecoraSmartPlatform', () => {
 
       const healthLines = (log: jest.Mock) =>
         log.mock.calls.filter(
-          (call: unknown[]) => typeof call[0] === 'string' && (call[0] as string).startsWith('Health:'),
+          (call: unknown[]) => typeof call[0] === 'string' && (call[0]).startsWith('Health:'),
         )
 
       // The breaker trips between heartbeats.
@@ -2210,7 +2220,7 @@ describe('Latency logging', () => {
 
     const jsonLogCall = mockLog.mock.calls.find((call: string[]) => {
       try {
-        const parsed = JSON.parse(call[0])
+        const parsed = JSON.parse(call[0] ?? '')
         return parsed.deviceId && parsed.operation && parsed.duration !== undefined
       } catch {
         return false
@@ -2256,7 +2266,7 @@ describe('Latency logging', () => {
     const elapsed = Date.now() - startTime
 
     const latencyLogCall = mockLog.mock.calls.find((call: string[]) =>
-      call[0].includes('Latency Test: OFF (HomeKit | Round trip:'),
+      call[0]?.includes('Latency Test: OFF (HomeKit | Round trip:'),
     )
     const match = latencyLogCall?.[0].match(/Round trip: (\d+)ms/)
     expect(match).toBeTruthy()
@@ -2361,13 +2371,13 @@ describe('Latency logging', () => {
       }
       internals.currentLoginResponse = { id: 'old-token', userId: 'user-123' }
       const seen: string[] = []
-      const operation = jest.fn(async (token: string) => {
+      const operation = jest.fn((token: string): Promise<string> => {
         seen.push(token)
         if (token === 'old-token') {
           internals.currentLoginResponse = { id: 'new-token', userId: 'user-123' }
-          throw new AuthenticationError('Unauthorized')
+          return Promise.reject(new AuthenticationError('Unauthorized'))
         }
-        return 'done'
+        return Promise.resolve('done')
       })
 
       await expect(internals.withTokenRetry(operation, 'dev-1')).resolves.toBe('done')
@@ -2784,8 +2794,8 @@ describeWithSqlite('PagerDuty signals', () => {
     mocks.mockAPI.user.storagePath.mockReturnValue(storagePath)
   })
 
-  afterEach(() => {
-    mocks.mockAPI.emit('shutdown')
+  afterEach(async () => {
+    await mocks.mockAPI.emit('shutdown')
     rmSync(storagePath, { recursive: true, force: true })
   })
 
@@ -2808,7 +2818,7 @@ describeWithSqlite('PagerDuty signals', () => {
     expect(supportAt).toBeGreaterThan(startingAt)
     expect(connectingAt).toBeGreaterThan(supportAt)
 
-    mocks.mockAPI.emit('shutdown')
+    await mocks.mockAPI.emit('shutdown')
     expect(closeSpy).toHaveBeenCalled()
     expect(readActive()).toEqual({ 'auth-failed': 0, 'cloud-offline': 0 })
   })
@@ -2894,7 +2904,8 @@ describeWithSqlite('PagerDuty signals', () => {
     try {
       mocks.mockClient.login.mockRejectedValue(new Error('connect ECONNREFUSED'))
       new LevitonDecoraSmartPlatform(mocks.mockLog, signalsConfig, mocks.mockAPI)
-      mocks.mockAPI.emit('didFinishLaunching')
+      // Not awaited: startup keeps retrying until the timers run.
+      void mocks.mockAPI.emit('didFinishLaunching')
 
       await jest.advanceTimersByTimeAsync(CLOUD_OFFLINE_GRACE_MS)
 
@@ -2904,7 +2915,7 @@ describeWithSqlite('PagerDuty signals', () => {
       )
       expect(supportLines).toHaveLength(1)
     } finally {
-      mocks.mockAPI.emit('shutdown')
+      await mocks.mockAPI.emit('shutdown')
       jest.useRealTimers()
     }
   })
@@ -2914,13 +2925,14 @@ describeWithSqlite('PagerDuty signals', () => {
     try {
       mocks.mockClient.getResidentialPermissions.mockRejectedValue(new Error('502 Bad Gateway'))
       new LevitonDecoraSmartPlatform(mocks.mockLog, signalsConfig, mocks.mockAPI)
-      mocks.mockAPI.emit('didFinishLaunching')
+      // Not awaited: startup keeps retrying until the timers run.
+      void mocks.mockAPI.emit('didFinishLaunching')
 
       await jest.advanceTimersByTimeAsync(CLOUD_OFFLINE_GRACE_MS)
 
       expect(readActive()).toEqual({ 'auth-failed': 0, 'cloud-offline': 1 })
     } finally {
-      mocks.mockAPI.emit('shutdown')
+      await mocks.mockAPI.emit('shutdown')
       jest.useRealTimers()
     }
   })
