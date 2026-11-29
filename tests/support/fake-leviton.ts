@@ -1,0 +1,487 @@
+/**
+ * Copyright (c) 2026 tbaur
+ *
+ * Licensed under the Apache License, Version 2.0
+ * See LICENSE file for full license text
+ *
+ * @fileoverview A local stand-in for the My Leviton REST API and WebSocket.
+ *
+ * It listens on 127.0.0.1 only and copies the behavior measured against the
+ * real service:
+ * - `GET /Residences/{id}/iotSwitches` and `GET /IotSwitches/{id}` return the same record
+ * - an unknown device id answers 404 MODEL_NOT_FOUND; an unknown residence or a bad token answers 401
+ * - the socket sends `status: not ready`, then a challenge, then `status: ready` for a valid token
+ * - for a bad token the socket goes silent: no close and no ready
+ * - load balancer failures are HTML with `server: awselb/2.0`
+ *
+ * Tests script failures with {@link FakeLeviton.failNext}, {@link FakeLeviton.rejectUpgrades}
+ * and {@link FakeLeviton.dropSockets}. All data is placeholder data.
+ */
+
+import http from 'node:http'
+import type { AddressInfo, Socket } from 'node:net'
+import WebSocket, { WebSocketServer } from 'ws'
+
+export const FAKE_EMAIL = 'user@example.com'
+export const FAKE_PASSWORD = 'test-password'
+export const FAKE_USER_ID = 1
+export const FAKE_ACCOUNT_ID = 10
+export const FAKE_RESIDENCE_ID = 100
+
+export interface FakeDevice {
+  id: number
+  name: string
+  serial: string
+  model: string
+  manufacturer: string
+  version: string
+  power: 'ON' | 'OFF'
+  brightness: number
+  minLevel: number
+  maxLevel: number
+  connected: boolean
+  deleted: boolean
+  lastUpdated: string
+}
+
+/** Requests the fake can be told to fail, matched by what the plugin calls. */
+export type FakeRoute =
+  | 'login'
+  | 'permissions'
+  | 'account'
+  | 'residences'
+  | 'devices'
+  | 'deviceStatus'
+  | 'setDevice'
+
+export interface FakeFault {
+  /** HTTP status to answer with. Default 502. */
+  status?: number
+  /** Wait this long before answering, to exceed a client timeout. */
+  delayMs?: number
+  /** Replace the body. Default: the load balancer's HTML page for 5xx, JSON for anything else. */
+  body?: string
+}
+
+export interface FakeRequest {
+  route: FakeRoute | 'unknown'
+  method: string
+  path: string
+  authorization: string | undefined
+  body: unknown
+}
+
+const STATUS_TEXT: Record<number, string> = {
+  502: 'Bad Gateway',
+  503: 'Service Temporarily Unavailable',
+  504: 'Gateway Time-out',
+}
+
+/** The HTML page the load balancer sends with a 5xx. */
+function loadBalancerPage(status: number): { reason: string; html: string } {
+  const reason = STATUS_TEXT[status] ?? 'Error'
+  const title = `${status} ${reason}`
+  return { reason, html: `<html> <head><title>${title}</title></head> <body> <center><h1>${title}</h1></center> </body> </html>` }
+}
+
+/** Placeholder devices: a dimmer and a switch. */
+export function defaultDevices(): FakeDevice[] {
+  const now = new Date().toISOString()
+  return [
+    {
+      id: 1001,
+      name: 'Zone One',
+      serial: 'SERIAL-0001',
+      model: 'DW6HD',
+      manufacturer: 'Leviton',
+      version: '1.0.0',
+      power: 'ON',
+      brightness: 40,
+      minLevel: 1,
+      maxLevel: 100,
+      connected: true,
+      deleted: false,
+      lastUpdated: now,
+    },
+    {
+      id: 1002,
+      name: 'Zone Two',
+      serial: 'SERIAL-0002',
+      model: 'DW15S',
+      manufacturer: 'Leviton',
+      version: '1.0.0',
+      power: 'OFF',
+      brightness: 0,
+      minLevel: 1,
+      maxLevel: 100,
+      connected: true,
+      deleted: false,
+      lastUpdated: now,
+    },
+  ]
+}
+
+export class FakeLeviton {
+  readonly devices = new Map<number, FakeDevice>()
+  /** Every REST request, in arrival order. */
+  readonly requests: FakeRequest[] = []
+  /** Socket upgrade attempts, including rejected ones. */
+  upgradeAttempts = 0
+  /** When true, a HomeKit write is followed by the switch's own report to subscribed sockets. */
+  echoWrites = true
+
+  private readonly server: http.Server
+  private readonly wss = new WebSocketServer({ noServer: true })
+  private readonly tokens = new Set<string>()
+  /** Sockets that signed in, with the device ids each subscribed to. */
+  private readonly socketSubscriptions = new Map<WebSocket, Set<string>>()
+  private readonly faults = new Map<FakeRoute, FakeFault[]>()
+  private readonly timers = new Set<ReturnType<typeof setTimeout>>()
+  private readonly rawSockets = new Set<Socket>()
+  private upgradeRejections: number[] = []
+  private tokenCount = 0
+  private port = 0
+
+  constructor(devices: FakeDevice[] = defaultDevices()) {
+    for (const device of devices) {
+      this.devices.set(device.id, device)
+    }
+    this.server = http.createServer((req, res) => this.handle(req, res))
+    this.server.on('connection', socket => {
+      this.rawSockets.add(socket)
+      socket.on('close', () => this.rawSockets.delete(socket))
+    })
+    this.server.on('upgrade', (req, socket, head) => this.upgrade(req, socket as Socket, head))
+    this.wss.on('connection', ws => this.onSocket(ws))
+  }
+
+  /** Starts listening on a free local port. */
+  async start(): Promise<this> {
+    await new Promise<void>(resolve => this.server.listen(0, '127.0.0.1', resolve))
+    this.port = (this.server.address() as AddressInfo).port
+    return this
+  }
+
+  get apiUrl(): string {
+    return `http://127.0.0.1:${this.port}/api`
+  }
+
+  get wsUrl(): string {
+    return `ws://127.0.0.1:${this.port}/socket/websocket`
+  }
+
+  /** Device ids subscribed on sockets that are still open and signed in. */
+  get subscriptions(): Set<string> {
+    const ids = new Set<string>()
+    for (const subscribed of this.socketSubscriptions.values()) {
+      for (const id of subscribed) {
+        ids.add(id)
+      }
+    }
+    return ids
+  }
+
+  /** Number of REST requests that matched `route`. */
+  count(route: FakeRoute): number {
+    return this.requests.filter(request => request.route === route).length
+  }
+
+  /** The next `times` requests to `route` answer with `fault` instead of normally. */
+  failNext(route: FakeRoute, fault: FakeFault, times = 1): void {
+    const queue = this.faults.get(route) ?? []
+    for (let i = 0; i < times; i++) {
+      queue.push(fault)
+    }
+    this.faults.set(route, queue)
+  }
+
+  /** The next `times` socket upgrades answer with an HTTP error, as the load balancer does. */
+  rejectUpgrades(times = 1, status = 502): void {
+    for (let i = 0; i < times; i++) {
+      this.upgradeRejections.push(status)
+    }
+  }
+
+  /** Every issued token stops working on REST and on the socket. */
+  revokeTokens(): void {
+    this.tokens.clear()
+  }
+
+  /** Ends every socket without a close frame, which the client sees as 1006. */
+  dropSockets(): void {
+    for (const client of this.wss.clients) {
+      client.terminate()
+    }
+    this.socketSubscriptions.clear()
+  }
+
+  /** Sends a device notification to every socket subscribed to the device, like a change at the switch. */
+  push(deviceId: number, data: Record<string, unknown>): void {
+    const frame = JSON.stringify({
+      type: 'notification',
+      notification: {
+        modelName: 'IotSwitch',
+        modelId: deviceId,
+        data: { lastUpdated: new Date().toISOString(), ...data },
+      },
+    })
+    for (const [socket, subscribed] of this.socketSubscriptions) {
+      if (subscribed.has(String(deviceId))) {
+        socket.send(frame)
+      }
+    }
+  }
+
+  /** Changes a device as the switch would, without notifying anyone. */
+  setDeviceState(deviceId: number, change: Partial<Pick<FakeDevice, 'power' | 'brightness' | 'connected' | 'deleted'>>): void {
+    const device = this.devices.get(deviceId)
+    if (!device) {
+      throw new Error(`No fake device ${deviceId}`)
+    }
+    Object.assign(device, change, { lastUpdated: new Date().toISOString() })
+  }
+
+  async close(): Promise<void> {
+    for (const timer of this.timers) {
+      clearTimeout(timer)
+    }
+    this.timers.clear()
+    for (const client of this.wss.clients) {
+      client.terminate()
+    }
+    this.socketSubscriptions.clear()
+    this.wss.close()
+    for (const socket of this.rawSockets) {
+      socket.destroy()
+    }
+    await new Promise<void>(resolve => this.server.close(() => resolve()))
+  }
+
+  private later(ms: number, fn: () => void): void {
+    const timer = setTimeout(() => {
+      this.timers.delete(timer)
+      fn()
+    }, ms)
+    this.timers.add(timer)
+  }
+
+  private handle(req: http.IncomingMessage, res: http.ServerResponse): void {
+    const chunks: Buffer[] = []
+    req.on('data', chunk => chunks.push(chunk as Buffer))
+    req.on('end', () => {
+      const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+      const text = Buffer.concat(chunks).toString('utf8')
+      let body: unknown
+      try {
+        body = text ? JSON.parse(text) : undefined
+      } catch {
+        body = text
+      }
+      const route = this.routeOf(req.method ?? 'GET', url.pathname)
+      this.requests.push({ route, method: req.method ?? 'GET', path: url.pathname, authorization: req.headers.authorization, body })
+
+      const fault = route === 'unknown' ? undefined : this.faults.get(route)?.shift()
+      if (fault) {
+        this.later(fault.delayMs ?? 0, () => this.sendFault(res, fault))
+        return
+      }
+      this.answer(route, req.method ?? 'GET', url.pathname, req.headers.authorization, body, res)
+    })
+  }
+
+  private routeOf(method: string, pathname: string): FakeRoute | 'unknown' {
+    if (method === 'POST' && pathname === '/api/Person/login') {
+      return 'login'
+    }
+    if (/^\/api\/Person\/[^/]+\/residentialPermissions$/.test(pathname)) {
+      return 'permissions'
+    }
+    if (/^\/api\/ResidentialAccounts\/[^/]+$/.test(pathname)) {
+      return 'account'
+    }
+    if (/^\/api\/ResidentialAccounts\/[^/]+\/residences$/.test(pathname)) {
+      return 'residences'
+    }
+    if (/^\/api\/Residences\/[^/]+\/iotSwitches$/.test(pathname)) {
+      return 'devices'
+    }
+    if (/^\/api\/IotSwitches\/[^/]+$/.test(pathname)) {
+      return method === 'PUT' ? 'setDevice' : 'deviceStatus'
+    }
+    return 'unknown'
+  }
+
+  private answer(
+    route: FakeRoute | 'unknown',
+    method: string,
+    pathname: string,
+    authorization: string | undefined,
+    body: unknown,
+    res: http.ServerResponse,
+  ): void {
+    if (route === 'login') {
+      const credentials = (body ?? {}) as { email?: unknown; password?: unknown }
+      // Leviton's sign-in is not case-sensitive for the email.
+      const emailMatches = typeof credentials.email === 'string' && credentials.email.toLowerCase() === FAKE_EMAIL
+      if (!emailMatches || credentials.password !== FAKE_PASSWORD) {
+        this.sendJson(res, 401, { error: { statusCode: 401, name: 'Error', message: 'login failed', code: 'LOGIN_FAILED' } })
+        return
+      }
+      const id = `test-token-${++this.tokenCount}-0000000000000000000000000000`
+      this.tokens.add(id)
+      this.sendJson(res, 200, {
+        id,
+        ttl: 5184000,
+        created: new Date().toISOString(),
+        userId: FAKE_USER_ID,
+        user: { id: FAKE_USER_ID, email: FAKE_EMAIL, firstName: 'Example' },
+      })
+      return
+    }
+
+    if (!authorization || !this.tokens.has(authorization)) {
+      this.sendUnauthorized(res)
+      return
+    }
+
+    const lastSegment = pathname.split('/').pop() ?? ''
+    switch (route) {
+      case 'permissions':
+        this.sendJson(res, 200, [{ id: 5, residentialAccountId: FAKE_ACCOUNT_ID, access: 'owner' }])
+        return
+      case 'account':
+        if (lastSegment !== String(FAKE_ACCOUNT_ID)) {
+          this.sendUnauthorized(res)
+          return
+        }
+        this.sendJson(res, 200, { id: FAKE_ACCOUNT_ID, name: 'Home', primaryResidenceId: FAKE_RESIDENCE_ID })
+        return
+      case 'residences':
+        this.sendJson(res, 200, [{ id: FAKE_RESIDENCE_ID, name: 'Home' }])
+        return
+      case 'devices':
+        if (pathname !== `/api/Residences/${FAKE_RESIDENCE_ID}/iotSwitches`) {
+          this.sendUnauthorized(res)
+          return
+        }
+        this.sendJson(res, 200, [...this.devices.values()])
+        return
+      case 'deviceStatus': {
+        const device = this.devices.get(Number(lastSegment))
+        if (!device) {
+          this.sendNotFound(res, lastSegment)
+          return
+        }
+        this.sendJson(res, 200, device)
+        return
+      }
+      case 'setDevice': {
+        const device = this.devices.get(Number(lastSegment))
+        if (!device) {
+          this.sendNotFound(res, lastSegment)
+          return
+        }
+        const change = (body ?? {}) as { power?: unknown; brightness?: unknown }
+        if (change.power === 'ON' || change.power === 'OFF') {
+          device.power = change.power
+        }
+        if (typeof change.brightness === 'number') {
+          device.brightness = change.brightness
+        }
+        device.lastUpdated = new Date().toISOString()
+        this.sendJson(res, 200, device)
+        if (this.echoWrites) {
+          const report: Record<string, unknown> = { power: device.power, chgReason: 3, rssi: -50 }
+          if (typeof change.brightness === 'number') {
+            report.brightness = device.brightness
+          }
+          this.later(20, () => this.push(device.id, report))
+        }
+        return
+      }
+      default:
+        this.sendJson(res, 404, { error: { statusCode: 404, name: 'Error', message: `There is no method to handle ${method} ${pathname}` } })
+    }
+  }
+
+  private sendJson(res: http.ServerResponse, status: number, value: unknown): void {
+    const text = JSON.stringify(value)
+    res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'content-length': Buffer.byteLength(text) })
+    res.end(text)
+  }
+
+  private sendUnauthorized(res: http.ServerResponse): void {
+    this.sendJson(res, 401, { error: { statusCode: 401, name: 'Error', message: 'Authorization Required', code: 'AUTHORIZATION_REQUIRED' } })
+  }
+
+  private sendNotFound(res: http.ServerResponse, id: string): void {
+    this.sendJson(res, 404, { error: { statusCode: 404, name: 'Error', message: `Unknown "IotSwitch" id "${id}".`, code: 'MODEL_NOT_FOUND' } })
+  }
+
+  private sendFault(res: http.ServerResponse, fault: FakeFault): void {
+    if (res.destroyed) {
+      return
+    }
+    const status = fault.status ?? 502
+    if (status >= 500 && fault.body === undefined) {
+      const { html } = loadBalancerPage(status)
+      res.writeHead(status, { server: 'awselb/2.0', 'content-type': 'text/html', 'content-length': Buffer.byteLength(html) })
+      res.end(html)
+      return
+    }
+    const text = fault.body ?? JSON.stringify({ error: { statusCode: status, name: 'Error', message: 'fault' } })
+    res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'content-length': Buffer.byteLength(text) })
+    res.end(text)
+  }
+
+  private upgrade(req: http.IncomingMessage, socket: Socket, head: Buffer): void {
+    this.upgradeAttempts++
+    const rejection = this.upgradeRejections.shift()
+    if (rejection !== undefined) {
+      const { reason, html } = loadBalancerPage(rejection)
+      // As ws's own abortHandshake does: end the response, then destroy once it is flushed.
+      socket.once('finish', () => socket.destroy())
+      socket.end(
+        `HTTP/1.1 ${rejection} ${reason}\r\nServer: awselb/2.0\r\nContent-Type: text/html\r\n`
+        + `Content-Length: ${Buffer.byteLength(html)}\r\nConnection: close\r\n\r\n${html}`,
+      )
+      return
+    }
+    this.wss.handleUpgrade(req, socket, head, ws => this.wss.emit('connection', ws, req))
+  }
+
+  private onSocket(ws: WebSocket): void {
+    ws.on('error', () => undefined)
+    ws.on('close', () => {
+      this.socketSubscriptions.delete(ws)
+    })
+    ws.send(JSON.stringify({ type: 'status', status: 'not ready' }))
+    ws.send(JSON.stringify({ type: 'challenge', nonce: 'test-nonce' }))
+    ws.on('message', raw => {
+      let message: { token?: { id?: unknown }; type?: unknown; subscription?: { modelId?: unknown } }
+      try {
+        message = JSON.parse(String(raw))
+      } catch {
+        return
+      }
+      if (message.token !== undefined) {
+        // Measured behavior: a bad token gets no answer at all.
+        if (typeof message.token?.id === 'string' && this.tokens.has(message.token.id)) {
+          this.socketSubscriptions.set(ws, new Set())
+          ws.send(JSON.stringify({ type: 'status', status: 'ready' }))
+        }
+        return
+      }
+      // Only a socket that signed in can subscribe.
+      const subscribed = this.socketSubscriptions.get(ws)
+      if (subscribed && message.type === 'subscribe' && message.subscription?.modelId !== undefined) {
+        subscribed.add(String(message.subscription.modelId))
+      }
+    })
+  }
+}
+
+/** Starts a fake with the given devices (placeholder devices by default). */
+export function startFakeLeviton(devices?: FakeDevice[]): Promise<FakeLeviton> {
+  return new FakeLeviton(devices).start()
+}
