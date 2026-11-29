@@ -82,8 +82,7 @@ const mockAccessory = (
     services,
     context: {
       device,
-      token: 'test-token',
-    },
+    } as { device: typeof device; token?: string },
     getService: jest.fn().mockReturnValue(mockService()),
     addService: jest.fn().mockReturnValue(mockService()),
     updateDisplayName(name: string) {
@@ -453,6 +452,48 @@ describe('LevitonDecoraSmartPlatform', () => {
 
       expect(cleanService.displayName).toBe('Primary Bedroom Sconce 1')
       expect(mockAPI.updatePlatformAccessories).not.toHaveBeenCalled()
+    })
+
+    it('removes location, network and Matter fields an older version cached', () => {
+      const platform = new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
+      const device = {
+        id: 'dev-1',
+        name: 'Zone One',
+        model: 'DW6HD',
+        serial: 'SERIAL-0001',
+        manufacturer: 'Leviton',
+        version: '1.0.0',
+        lat: 0,
+        long: 0,
+        localIP: '192.0.2.10',
+        mac: '02:00:00:00:00:01',
+        matterManualCode: '00000000000',
+      }
+      const accessory = mockAccessory(device)
+
+      platform.configureAccessory(accessory)
+
+      expect(accessory.context.device).toEqual({
+        id: 'dev-1',
+        name: 'Zone One',
+        model: 'DW6HD',
+        serial: 'SERIAL-0001',
+        manufacturer: 'Leviton',
+        version: '1.0.0',
+      })
+      expect(mockAPI.updatePlatformAccessories).toHaveBeenCalledWith([accessory])
+    })
+
+    it('rewrites the cache once when a cached accessory needs both a name fix and a trim', () => {
+      const platform = new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
+      const device = { id: 'dev-1', name: 'Zone #1', model: 'DW6HD', serial: 'SERIAL-0001', localIP: '192.0.2.10' }
+      const accessory = mockAccessory(device)
+
+      platform.configureAccessory(accessory)
+
+      expect(Object.keys(accessory.context.device ?? {}).sort()).toEqual(['id', 'model', 'name', 'serial'])
+      expect(accessory.context.device?.name).toBe('Zone 1')
+      expect(mockAPI.updatePlatformAccessories).toHaveBeenCalledTimes(1)
     })
 
     it('should still rewrite cache when only services have invalid displayNames', () => {
@@ -849,15 +890,19 @@ describe('LevitonDecoraSmartPlatform', () => {
 
       const platform = new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
       const accessory = mockAccessory(device)
-      // Older versions persisted the bearer token here; it must be removed on init.
-      expect(accessory.context.token).toBe('test-token')
+      // Older versions persisted the bearer token here; it must not survive startup.
+      accessory.context.token = 'test-token'
+
       platform.configureAccessory(accessory)
+
+      // Removed before discovery, so it is gone even when Leviton is unreachable at boot.
+      expect(accessory.context.token).toBeUndefined()
+      expect(mockAPI.updatePlatformAccessories).toHaveBeenCalledWith([accessory])
 
       await mockAPI.emit('didFinishLaunching')
 
       expect(accessory.context.token).toBeUndefined()
       expect(accessory.context.device).toBeDefined()
-      expect(mockAPI.updatePlatformAccessories).toHaveBeenCalledWith([accessory])
     })
 
     it('should pass connectionTimeout to WebSocket config', async () => {

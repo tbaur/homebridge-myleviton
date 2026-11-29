@@ -161,6 +161,26 @@ describe('LevitonApiClient', () => {
   })
 
   describe('getDeviceStatus', () => {
+    it('keeps a successful response body out of debug logs', async () => {
+      mockJsonResponse({ power: 'ON', brightness: 75, localIP: '192.0.2.10', lat: 0 })
+      const debugLog = jest.fn()
+
+      await client.getDeviceStatus('dev1', 'token123', debugLog)
+
+      const lines = debugLog.mock.calls.map(call => String(call[0]))
+      expect(lines.some(line => line.includes('Response: 200'))).toBe(true)
+      expect(lines.some(line => line.includes('192.0.2.10') || line.includes('"power"'))).toBe(false)
+    })
+
+    it('shows a preview of a failed response in debug logs', async () => {
+      mockErrorResponse(400, 'Bad Request', '{"error":{"message":"bad level"}}')
+      const debugLog = jest.fn()
+
+      await expect(client.getDeviceStatus('dev1', 'token123', debugLog)).rejects.toThrow()
+
+      expect(debugLog.mock.calls.some(call => String(call[0]).includes('bad level'))).toBe(true)
+    })
+
     it('should fetch device status', async () => {
       mockJsonResponse({ power: 'ON', brightness: 75 })
 

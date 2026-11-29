@@ -172,8 +172,16 @@ export declare class LevitonDecoraSmartPlatform {
      */
     configureAccessory(accessory: PlatformAccessory): void;
     /**
-     * Sanitizes every name surface on a cached accessory and persists the cache
-     * file synchronously so the next restart loads HAP-valid values.
+     * Removes what older versions cached but the plugin never reads: the auth
+     * token, and every device field outside {@link CACHED_DEVICE_FIELDS}, such
+     * as the home's location and the switch's Matter setup codes.
+     *
+     * @returns True when the context changed and the cache file needs rewriting
+     */
+    private trimCachedContext;
+    /**
+     * Sanitizes every name surface on a cached accessory, so the cache file the
+     * caller then rewrites loads HAP-valid values on the next restart.
      *
      * Three independent fields can carry stale invalid characters into a fresh
      * deserialize cycle and trigger HAP-NodeJS warnings:
@@ -181,6 +189,8 @@ export declare class LevitonDecoraSmartPlatform {
      *   2. `service.displayName` for each service (Service constructor checkName)
      *   3. `context.device.name` (read by initialize() on subsequent runs)
      * All three must be normalized before flushing.
+     *
+     * @returns True when a name changed and the cache file needs rewriting
      */
     private normalizeCachedAccessoryNames;
     /**

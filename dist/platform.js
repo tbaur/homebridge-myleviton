@@ -143,6 +143,26 @@ const WRITE_SUPERSEDED_MESSAGE = 'Write superseded by a newer HomeKit command';
 // Optional cloud-connectivity status sensor
 const CONNECTIVITY_UUID_SEED = UUID_PREFIX + 'connectivity';
 const DEFAULT_CONNECTIVITY_NAME = 'Leviton Cloud';
+/** The only device fields the plugin reads back from a cached accessory. */
+const CACHED_DEVICE_FIELDS = ['id', 'name', 'serial', 'model', 'manufacturer', 'version'];
+const CACHED_DEVICE_FIELD_SET = new Set(CACHED_DEVICE_FIELDS);
+/**
+ * The part of a Leviton device record kept in the Homebridge accessory cache.
+ * The full record also carries the home's location, the switch's network
+ * addresses and its Matter setup codes. The cache file ends up in backups and
+ * bug reports, so nothing else is kept.
+ */
+function cacheableDevice(device) {
+    const kept = {};
+    for (const field of CACHED_DEVICE_FIELDS) {
+        const value = device[field];
+        if (value !== undefined) {
+            Object.assign(kept, { [field]: value });
+        }
+    }
+    // Only the fields Leviton sent are copied; one it left out stays absent, as before.
+    return kept;
+}
 let hap;
 /**
  * Leviton Decora Smart Platform for Homebridge
@@ -407,7 +427,7 @@ class LevitonDecoraSmartPlatform {
                 const existingAccessory = this.findAccessoryByDevice(device);
                 if (existingAccessory) {
                     // Update cached accessory with fresh device data
-                    existingAccessory.context.device = device;
+                    existingAccessory.context.device = cacheableDevice(device);
                     // Scrub any auth token persisted by older versions. The token is never
                     // read from context (requests use the in-memory login response), and
                     // persisting it leaks a live credential into the on-disk accessory cache.
@@ -737,7 +757,7 @@ class LevitonDecoraSmartPlatform {
         // Note: the auth token is intentionally NOT stored in context. It's never
         // read back (requests use the in-memory login response) and persisting it
         // would write a live credential to the on-disk accessory cache.
-        accessory.context = { device };
+        accessory.context = { device: cacheableDevice(device) };
         this.syncAccessoryMetadata(accessory, device);
         // Setup service
         await this.setupService(accessory);
@@ -920,13 +940,46 @@ class LevitonDecoraSmartPlatform {
      * subsequent restarts will see clean names and emit no warning.
      */
     configureAccessory(accessory) {
-        this.normalizeCachedAccessoryNames(accessory);
+        const trimmed = this.trimCachedContext(accessory);
+        const renamed = this.normalizeCachedAccessoryNames(accessory);
+        if (trimmed || renamed) {
+            try {
+                this.api.updatePlatformAccessories([accessory]);
+            }
+            catch (err) {
+                this.log.warn(`Failed to persist sanitized cache for ${accessory.displayName}: ${(0, sanitizers_1.sanitizeError)(err)}`);
+            }
+        }
         this.log.debug(`Configuring cached accessory: ${accessory.displayName}`);
         this.accessories.push(accessory);
     }
     /**
-     * Sanitizes every name surface on a cached accessory and persists the cache
-     * file synchronously so the next restart loads HAP-valid values.
+     * Removes what older versions cached but the plugin never reads: the auth
+     * token, and every device field outside {@link CACHED_DEVICE_FIELDS}, such
+     * as the home's location and the switch's Matter setup codes.
+     *
+     * @returns True when the context changed and the cache file needs rewriting
+     */
+    trimCachedContext(accessory) {
+        const context = accessory.context;
+        if (!context || typeof context !== 'object') {
+            return false;
+        }
+        let changed = false;
+        if ('token' in context) {
+            delete context.token;
+            changed = true;
+        }
+        const device = context.device;
+        if (device && typeof device === 'object' && !Object.keys(device).every(key => CACHED_DEVICE_FIELD_SET.has(key))) {
+            context.device = cacheableDevice(device);
+            changed = true;
+        }
+        return changed;
+    }
+    /**
+     * Sanitizes every name surface on a cached accessory, so the cache file the
+     * caller then rewrites loads HAP-valid values on the next restart.
      *
      * Three independent fields can carry stale invalid characters into a fresh
      * deserialize cycle and trigger HAP-NodeJS warnings:
@@ -934,6 +987,8 @@ class LevitonDecoraSmartPlatform {
      *   2. `service.displayName` for each service (Service constructor checkName)
      *   3. `context.device.name` (read by initialize() on subsequent runs)
      * All three must be normalized before flushing.
+     *
+     * @returns True when a name changed and the cache file needs rewriting
      */
     normalizeCachedAccessoryNames(accessory) {
         const cachedDevice = accessory.context?.device;
@@ -941,7 +996,7 @@ class LevitonDecoraSmartPlatform {
             cachedDevice?.name ||
             '';
         if (!sourceName) {
-            return;
+            return false;
         }
         const sanitizedName = (0, sanitizers_1.sanitizeHapName)(sourceName, 'Leviton Device');
         const accessoryNeedsRewrite = !cachedDevice
@@ -963,15 +1018,7 @@ class LevitonDecoraSmartPlatform {
                 infoService.setCharacteristic(hap.Characteristic.Name, sanitizedName);
             }
         }
-        if (!accessoryNeedsRewrite && !servicesMutated) {
-            return;
-        }
-        try {
-            this.api.updatePlatformAccessories([accessory]);
-        }
-        catch (err) {
-            this.log.warn(`Failed to persist sanitized cache for ${sanitizedName}: ${(0, sanitizers_1.sanitizeError)(err)}`);
-        }
+        return accessoryNeedsRewrite || servicesMutated;
     }
     /**
      * Removes duplicate cache entries (same UUID appearing multiple times)

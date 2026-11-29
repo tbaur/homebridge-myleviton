@@ -103,6 +103,42 @@ describe('platform against the fake Leviton server', () => {
     expect(serviceOf(homebridge.accessories, 'Zone Two', 'Switch').getCharacteristic(fakeHap.Characteristic.On).value).toBe(false)
   })
 
+  it('saves only the device fields it needs in the accessory cache', async () => {
+    await startPlatform()
+
+    expect(homebridge.accessories).toHaveLength(2)
+    for (const accessory of homebridge.accessories) {
+      expect(Object.keys(accessory.context.device as object).sort())
+        .toEqual(['id', 'manufacturer', 'model', 'name', 'serial', 'version'])
+    }
+  })
+
+  it('trims a cache saved by an older version and keeps it trimmed after discovery', async () => {
+    await startPlatform()
+    const cached = [...homebridge.accessories]
+    homebridge.shutdown()
+    // What an older version left in the cache: the whole Leviton record.
+    for (const accessory of cached) {
+      Object.assign(accessory.context.device as object, { lat: 0, long: 0, localIP: '192.0.2.99', matterManualCode: '00000000000' })
+    }
+
+    homebridge = createHomebridgeDouble(storagePath)
+    registerPlatform(homebridge.api)
+    const platform = new LevitonDecoraSmartPlatform(homebridge.log, CONFIG, homebridge.api)
+    for (const accessory of cached) {
+      homebridge.accessories.push(accessory)
+      platform.configureAccessory(accessory as unknown as Parameters<typeof platform.configureAccessory>[0])
+    }
+    await homebridge.launch()
+
+    expect(homebridge.accessories).toHaveLength(2)
+    for (const accessory of homebridge.accessories) {
+      const device = accessory.context.device as Record<string, unknown>
+      expect(Object.keys(device).sort()).toEqual(['id', 'manufacturer', 'model', 'name', 'serial', 'version'])
+      expect(typeof device.id).toBe('number')
+    }
+  })
+
   it('shows a change pushed over the WebSocket', async () => {
     await startPlatform()
     const on = serviceOf(homebridge.accessories, 'Zone One', 'Lightbulb').getCharacteristic(fakeHap.Characteristic.On)

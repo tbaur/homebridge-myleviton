@@ -42,6 +42,13 @@ export interface FakeDevice {
   connected: boolean
   deleted: boolean
   lastUpdated: string
+  /** Fields the real record also carries that must never reach the accessory cache. */
+  residenceId: number
+  localIP: string
+  mac: string
+  lat: number
+  long: number
+  matterManualCode: string
 }
 
 /** Requests the fake can be told to fail, matched by what the plugin calls. */
@@ -102,6 +109,12 @@ export function defaultDevices(): FakeDevice[] {
       connected: true,
       deleted: false,
       lastUpdated: now,
+      residenceId: FAKE_RESIDENCE_ID,
+      localIP: '192.0.2.10',
+      mac: '02:00:00:00:00:01',
+      lat: 0,
+      long: 0,
+      matterManualCode: '00000000000',
     },
     {
       id: 1002,
@@ -117,6 +130,12 @@ export function defaultDevices(): FakeDevice[] {
       connected: true,
       deleted: false,
       lastUpdated: now,
+      residenceId: FAKE_RESIDENCE_ID,
+      localIP: '192.0.2.11',
+      mac: '02:00:00:00:00:02',
+      lat: 0,
+      long: 0,
+      matterManualCode: '00000000000',
     },
   ]
 }
