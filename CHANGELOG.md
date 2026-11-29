@@ -5,6 +5,31 @@ All notable changes to homebridge-myleviton will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.4.0](https://github.com/tbaur/homebridge-myleviton/compare/v4.3.0...v4.4.0) (2026-11-29)
+
+
+### Features
+
+* add removeMissingDevices to turn off automatic accessory removal ([2842f26](https://github.com/tbaur/homebridge-myleviton/commit/2842f263c3febea25f5abab5f489326444f555fd))
+
+
+### Bug Fixes
+
+* back off sign-in after Leviton rejects the password ([#151](https://github.com/tbaur/homebridge-myleviton/issues/151)) ([8438b07](https://github.com/tbaur/homebridge-myleviton/commit/8438b0772fbd8c5dffd1ad4c4c045ff17b55a35f))
+* check device status from Leviton before showing it ([16b6d1a](https://github.com/tbaur/homebridge-myleviton/commit/16b6d1a1d09b50eee87f9691f689dca74890a9f9))
+* give a replaced HomeKit write the result of the write that replaced it ([6f54718](https://github.com/tbaur/homebridge-myleviton/commit/6f54718520605fd3004fc226f70dfba551b0c46a))
+* hold HomeKit writes until sign-in instead of dropping them ([#149](https://github.com/tbaur/homebridge-myleviton/issues/149)) ([6f54718](https://github.com/tbaur/homebridge-myleviton/commit/6f54718520605fd3004fc226f70dfba551b0c46a))
+* keep a replaced write's level in the newer write ([16b6d1a](https://github.com/tbaur/homebridge-myleviton/commit/16b6d1a1d09b50eee87f9691f689dca74890a9f9))
+* keep accessories when Leviton returns a partial device list ([#147](https://github.com/tbaur/homebridge-myleviton/issues/147)) ([2842f26](https://github.com/tbaur/homebridge-myleviton/commit/2842f263c3febea25f5abab5f489326444f555fd))
+* keep home location and Matter codes out of the accessory cache ([#146](https://github.com/tbaur/homebridge-myleviton/issues/146)) ([7001e05](https://github.com/tbaur/homebridge-myleviton/commit/7001e05b609909d025fda7510335a2d646f2137d))
+* keep the connectivity sensor steady through quick reconnects ([16b6d1a](https://github.com/tbaur/homebridge-myleviton/commit/16b6d1a1d09b50eee87f9691f689dca74890a9f9))
+* match WebSocket updates to devices whose ids are numbers ([16b6d1a](https://github.com/tbaur/homebridge-myleviton/commit/16b6d1a1d09b50eee87f9691f689dca74890a9f9))
+* retry sign-in from 15 seconds up to every 5 minutes after any failed sign-in ([8438b07](https://github.com/tbaur/homebridge-myleviton/commit/8438b0772fbd8c5dffd1ad4c4c045ff17b55a35f))
+* sign in again when the WebSocket stops accepting the token ([8438b07](https://github.com/tbaur/homebridge-myleviton/commit/8438b0772fbd8c5dffd1ad4c4c045ff17b55a35f))
+* stop one refused device from causing repeated sign-ins ([8438b07](https://github.com/tbaur/homebridge-myleviton/commit/8438b0772fbd8c5dffd1ad4c4c045ff17b55a35f))
+* stop polls and reconnects from showing the wrong state ([#150](https://github.com/tbaur/homebridge-myleviton/issues/150)) ([16b6d1a](https://github.com/tbaur/homebridge-myleviton/commit/16b6d1a1d09b50eee87f9691f689dca74890a9f9))
+* stop writing the device state file and delete the old one ([#153](https://github.com/tbaur/homebridge-myleviton/issues/153)) ([e9cd7a0](https://github.com/tbaur/homebridge-myleviton/commit/e9cd7a01aca48d3f0f11f43acf24e1dfd99dae41))
+
 ## [4.3.0](https://github.com/tbaur/homebridge-myleviton/compare/v4.2.4...v4.3.0) (2026-11-24)
 
 
