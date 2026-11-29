@@ -130,6 +130,10 @@ class LevitonWebSocket {
     pingTimer = null;
     handshakeTimer = null;
     consecutiveAuthCloses = 0;
+    /** Connections in a row that answered the challenge and never became ready. */
+    consecutiveSilentHandshakes = 0;
+    /** True once the current connection has answered the challenge. */
+    challengeAnswered = false;
     /** Server address of the current connection, from the upgrade response. */
     remoteAddress = null;
     openedAt = null;
@@ -139,6 +143,8 @@ class LevitonWebSocket {
     connectionGeneration = 0;
     isConnecting = false;
     isClosed = false;
+    /** Paused by the owner (for example while sign-in is rejected); forceReconnect resumes. */
+    isPaused = false;
     /**
      * Create a new WebSocket connection
      *
@@ -191,6 +197,7 @@ class LevitonWebSocket {
         if (this.isClosed) {
             return;
         }
+        this.isPaused = false;
         // Do NOT signal a disconnect here: this is a deliberate, immediate reconnect
         // (e.g. after a token refresh), not a real outage. Emitting onConnectionChange(false)
         // would make the connectivity sensor flap and log a spurious "connectivity lost"
@@ -215,6 +222,31 @@ class LevitonWebSocket {
         this.connect();
     }
     /**
+     * Closes the connection and stops reconnecting until forceReconnect() runs.
+     * Used while the owner has no token Leviton accepts.
+     */
+    pause() {
+        if (this.isClosed || this.isPaused) {
+            return;
+        }
+        this.isPaused = true;
+        if (this.ws) {
+            try {
+                this.ws.removeAllListeners();
+                this.ws.on('error', () => { });
+                this.ws.close();
+            }
+            catch {
+                // Ignore close errors while pausing
+            }
+            this.ws = null;
+        }
+        this.clearTimers();
+        this.isConnecting = false;
+        this.logger.info('WebSocket paused until sign-in works again');
+        this.config.onConnectionChange?.(false);
+    }
+    /**
      * Legacy method for compatibility - prefer updateLoginResponse
      * @deprecated Use updateLoginResponse instead
      */
@@ -227,7 +259,7 @@ class LevitonWebSocket {
      * Connect to WebSocket
      */
     connect() {
-        if (this.isConnecting || this.isClosed || this.isConnected) {
+        if (this.isConnecting || this.isClosed || this.isPaused || this.isConnected) {
             return;
         }
         this.isConnecting = true;
@@ -269,6 +301,14 @@ class LevitonWebSocket {
             }
             try {
                 if (isOpen) {
+                    if (this.challengeAnswered) {
+                        this.consecutiveSilentHandshakes++;
+                        // Ask at 2, 4, 8, 16... silent connections; the owner decides whether to act.
+                        const count = this.consecutiveSilentHandshakes;
+                        if (count >= 2 && (count & (count - 1)) === 0) {
+                            this.config.onTokenRejected?.();
+                        }
+                    }
                     this.logger.error('WebSocket opened but was not ready in time; reconnecting');
                     // terminate() emits close 1006, which runs the normal reconnect path.
                     this.ws.terminate();
@@ -289,6 +329,7 @@ class LevitonWebSocket {
         });
         this.ws.on('open', () => {
             this.reconnectTimer = null;
+            this.challengeAnswered = false;
             isOpen = true;
             this.isConnecting = false;
             this.openedAt = Date.now();
@@ -419,6 +460,7 @@ class LevitonWebSocket {
             this.logger.debug(`Received challenge, responding with full login token`);
             // KEY: Send the entire login response object, not just the id!
             this.ws?.send(JSON.stringify({ token: this.loginResponse }));
+            this.challengeAnswered = true;
             return;
         }
         // Handle ready status
@@ -433,6 +475,7 @@ class LevitonWebSocket {
             // drops before ready must keep backing off.
             this.reconnectAttempt = 0;
             this.consecutiveAuthCloses = 0;
+            this.consecutiveSilentHandshakes = 0;
             this.subscribeToDevices();
             this.startPing();
             this.config.onConnectionChange?.(true);
@@ -518,7 +561,7 @@ class LevitonWebSocket {
      * Schedule reconnection
      */
     scheduleReconnect() {
-        if (this.isClosed) {
+        if (this.isClosed || this.isPaused) {
             return;
         }
         if (this.reconnectTimer) {

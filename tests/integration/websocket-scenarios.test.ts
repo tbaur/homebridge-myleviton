@@ -29,6 +29,7 @@ describe('WebSocket client against the fake Leviton server', () => {
   let pushes: WebSocketPayload[]
   let changes: boolean[]
   let messages: string[]
+  let tokenRejections: number
 
   beforeEach(async () => {
     fake = await startFakeLeviton()
@@ -36,6 +37,7 @@ describe('WebSocket client against the fake Leviton server', () => {
     pushes = []
     changes = []
     messages = []
+    tokenRejections = 0
     socket = null
   })
 
@@ -62,6 +64,9 @@ describe('WebSocket client against the fake Leviton server', () => {
         maxReconnectDelay: 200,
         maxReconnectAttempts: 3,
         onConnectionChange: connected => changes.push(connected),
+        onTokenRejected: () => {
+          tokenRejections++
+        },
       },
     )
     socket.connect()
@@ -116,5 +121,37 @@ describe('WebSocket client against the fake Leviton server', () => {
     await waitFor(() => fake.upgradeAttempts >= 2, 'a second attempt after the handshake timeout')
     expect(changes).not.toContain(true)
     expect(messages.some(message => message.includes('not ready in time'))).toBe(true)
+  })
+
+  it('reports a token Leviton is silent on at the 2nd and 4th silent connection', async () => {
+    open({ ...session, id: 'test-token-invalid' }, 300)
+
+    await waitFor(() => tokenRejections === 1, 'the first report', 5000)
+    expect(fake.upgradeAttempts).toBeGreaterThanOrEqual(2)
+    await waitFor(() => fake.upgradeAttempts >= 3, 'a third silent connection', 5000)
+    expect(tokenRejections).toBe(1)
+
+    await waitFor(() => tokenRejections === 2, 'the second report, at the 4th', 8000)
+    expect(fake.upgradeAttempts).toBeGreaterThanOrEqual(4)
+  })
+
+  it('stays disconnected while paused, and reconnects when forced', async () => {
+    const ws = open()
+    await waitFor(() => changes.includes(true), 'ready')
+
+    ws.pause()
+
+    expect(changes[changes.length - 1]).toBe(false)
+    expect(ws.getStatus().isConnected).toBe(false)
+    // Internal state: no reconnect or handshake timer is pending while paused.
+    const internals = ws as unknown as { timers: unknown[]; reconnectTimer: unknown; isConnecting: boolean }
+    expect(internals.timers).toHaveLength(0)
+    expect(internals.reconnectTimer).toBeNull()
+    expect(internals.isConnecting).toBe(false)
+    ws.connect()
+    expect(internals.isConnecting).toBe(false)
+
+    ws.forceReconnect()
+    await waitFor(() => changes[changes.length - 1] === true, 'ready again')
   })
 })

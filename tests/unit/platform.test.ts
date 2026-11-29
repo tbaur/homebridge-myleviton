@@ -178,6 +178,17 @@ afterEach(async () => {
 // Mock log function
 const createMockLog = () => jest.fn()
 
+// Waits for a mock to reach a call count instead of sleeping.
+async function waitForCalls(mock: jest.Mock, count: number): Promise<void> {
+  const deadline = Date.now() + 2000
+  while (mock.mock.calls.length < count) {
+    if (Date.now() > deadline) {
+      throw new Error(`Timed out waiting for ${count} calls`)
+    }
+    await new Promise(resolve => setImmediate(resolve))
+  }
+}
+
 // Valid config
 const validConfig: LevitonConfig = {
   platform: 'MyLevitonDecoraSmart',
@@ -228,6 +239,7 @@ const setupMocks = () => {
   const { createWebSocket } = require('../../src/api/websocket')
   createWebSocket.mockReturnValue({
     close: jest.fn(),
+    pause: jest.fn(),
     updateToken: jest.fn(),
     updateLoginResponse: jest.fn(),
     forceReconnect: jest.fn(),
@@ -947,9 +959,9 @@ describe('LevitonDecoraSmartPlatform', () => {
       new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
       await mockAPI.emit('didFinishLaunching')
       
-      // Transient-looking failures are retried with backoff rather than leaving
+      // A failed sign-in is retried on a growing interval rather than leaving
       // the plugin permanently dead.
-      expect(mockLog).toHaveBeenCalledWith(expect.stringContaining('Initialization failed'))
+      expect(mockLog).toHaveBeenCalledWith(expect.stringContaining('Could not sign in to My Leviton'))
       
       // Emit shutdown to clear the pending retry timer so the test doesn't leak it.
       mockAPI.emit('shutdown')
@@ -2401,6 +2413,137 @@ describe('Latency logging', () => {
     })
   })
 
+  describe('token handling', () => {
+    it('uses a newer token another request just got, without signing in', async () => {
+      const { mockLog, mockAPI, mockClient } = setupMocks()
+      const { AuthenticationError } = jest.requireActual<typeof import('../../src/errors')>('../../src/errors')
+      const platform = new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
+      const internals = platform as unknown as {
+        currentLoginResponse: { id: string; userId: string }
+        withTokenRetry: <T>(op: (token: string) => Promise<T>, deviceId?: string) => Promise<T>
+      }
+      internals.currentLoginResponse = { id: 'old-token', userId: 'user-123' }
+      const seen: string[] = []
+      const operation = jest.fn(async (token: string) => {
+        seen.push(token)
+        if (token === 'old-token') {
+          internals.currentLoginResponse = { id: 'new-token', userId: 'user-123' }
+          throw new AuthenticationError('Unauthorized')
+        }
+        return 'done'
+      })
+
+      await expect(internals.withTokenRetry(operation, 'dev-1')).resolves.toBe('done')
+
+      expect(seen).toEqual(['old-token', 'new-token'])
+      expect(mockClient.login).not.toHaveBeenCalled()
+    })
+
+    it('asks for a new token when the WebSocket refuses it, unless a sign-in just happened', async () => {
+      const { mockLog, mockAPI, mockClient } = setupMocks()
+      const platform = new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
+      const internals = platform as unknown as {
+        lastSignInAt: number | null
+        handleWsTokenRejected: () => void
+        refreshToken: () => Promise<unknown>
+      }
+      internals.lastSignInAt = Date.now()
+      internals.handleWsTokenRejected()
+      expect(mockClient.login).not.toHaveBeenCalled()
+
+      internals.lastSignInAt = Date.now() - 10 * 60 * 1000
+      internals.handleWsTokenRejected()
+      await waitForCalls(mockClient.login, 1)
+    })
+
+    it('recovers from a rejection while running, through a network failure, and reconnects the WebSocket', async () => {
+      jest.useFakeTimers()
+      try {
+        const { mockLog, mockAPI, mockClient } = setupMocks()
+        const { AuthenticationError } = jest.requireActual<typeof import('../../src/errors')>('../../src/errors')
+        const { createWebSocket } = require('../../src/api/websocket')
+        mockClient.getDevices.mockResolvedValue([{ id: 'dev-1', name: 'Zone One', model: 'DW6HD', serial: 'SERIAL-0001' }])
+        const platform = new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
+        await mockAPI.emit('didFinishLaunching')
+        const socket = createWebSocket.mock.results[createWebSocket.mock.results.length - 1].value
+        const internals = platform as unknown as { refreshToken: () => Promise<unknown>; signInFailure: string | null }
+
+        mockClient.login
+          .mockRejectedValueOnce(new AuthenticationError('Unauthorized: login failed'))
+          .mockRejectedValueOnce(new Error('connect ECONNREFUSED'))
+          .mockResolvedValue({ id: 'test-token-2', userId: 'user-123' })
+        await expect(internals.refreshToken()).rejects.toThrow('Unauthorized')
+        // The WebSocket keeps its token until Leviton refuses it.
+        expect(socket.pause).not.toHaveBeenCalled()
+
+        await jest.advanceTimersByTimeAsync(60_000)
+        expect(internals.signInFailure).toBe('rejected')
+
+        await jest.advanceTimersByTimeAsync(60_000)
+        expect(internals.signInFailure).toBeNull()
+        expect(socket.forceReconnect).toHaveBeenCalled()
+        await mockAPI.emit('shutdown')
+      } finally {
+        jest.useRealTimers()
+      }
+    })
+  })
+
+  describe('a rejected sign-in at startup', () => {
+    it('keeps retrying when a retry fails on the network instead', async () => {
+      jest.useFakeTimers()
+      try {
+        const { mockLog, mockAPI, mockClient } = setupMocks()
+        const { AuthenticationError } = jest.requireActual<typeof import('../../src/errors')>('../../src/errors')
+        mockClient.login
+          .mockRejectedValueOnce(new AuthenticationError('Unauthorized: login failed'))
+          .mockRejectedValueOnce(new Error('connect ECONNREFUSED'))
+          .mockResolvedValue({ id: 'test-token', userId: 'user-123' })
+        new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
+
+        await mockAPI.emit('didFinishLaunching')
+        await jest.advanceTimersByTimeAsync(60_000)
+        expect(mockClient.login).toHaveBeenCalledTimes(2)
+
+        await jest.advanceTimersByTimeAsync(60_000)
+        expect(mockClient.login).toHaveBeenCalledTimes(3)
+        expect(mockClient.getResidentialPermissions).toHaveBeenCalled()
+        await mockAPI.emit('shutdown')
+      } finally {
+        jest.useRealTimers()
+      }
+    })
+
+    it('is tried again after 1 minute, then 2, and startup runs once the password works', async () => {
+      jest.useFakeTimers()
+      try {
+        const { mockLog, mockAPI, mockClient } = setupMocks()
+        const { AuthenticationError } = jest.requireActual<typeof import('../../src/errors')>('../../src/errors')
+        mockClient.login.mockRejectedValue(new AuthenticationError('Unauthorized: login failed'))
+        new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
+
+        await mockAPI.emit('didFinishLaunching')
+        expect(mockClient.login).toHaveBeenCalledTimes(1)
+        expect(mockLog.mock.calls.some((call: unknown[]) => String(call[0]).includes('Leviton rejected the sign-in'))).toBe(true)
+
+        await jest.advanceTimersByTimeAsync(60_000)
+        expect(mockClient.login).toHaveBeenCalledTimes(2)
+
+        await jest.advanceTimersByTimeAsync(60_000)
+        expect(mockClient.login).toHaveBeenCalledTimes(2)
+
+        mockClient.login.mockResolvedValue({ id: 'test-token', userId: 'user-123' })
+        await jest.advanceTimersByTimeAsync(60_000)
+        expect(mockClient.login).toHaveBeenCalledTimes(3)
+        expect(mockClient.getResidentialPermissions).toHaveBeenCalled()
+        expect(mockLog.mock.calls.some((call: unknown[]) => String(call[0]).includes('Sign-in to My Leviton works again'))).toBe(true)
+        await mockAPI.emit('shutdown')
+      } finally {
+        jest.useRealTimers()
+      }
+    })
+  })
+
   describe('status reads around trusted state', () => {
     const device = { id: 'dev-1', name: 'Zone One', model: 'DW6HD', serial: 'SERIAL-0001' }
 
@@ -2459,40 +2602,198 @@ describe('Latency logging', () => {
     })
   })
 
-  describe('refreshToken cooldown', () => {
-    it('should throttle repeated refresh attempts after a failed login', async () => {
-      const { mockLog, mockAPI, mockClient } = setupMocks()
-      const platform = new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
-
-      mockClient.login.mockRejectedValue(new Error('upstream login failed'))
-
+  describe('the token while sign-in fails', () => {
+    const launchWithToken = async () => {
+      const mocks = setupMocks()
+      const platform = new LevitonDecoraSmartPlatform(mocks.mockLog, validConfig, mocks.mockAPI)
+      await mocks.mockAPI.emit('didFinishLaunching')
       const internals = platform as unknown as {
         refreshToken: () => Promise<unknown>
+        ensureValidToken: () => Promise<string>
+        withTokenRetry: (operation: (token: string) => Promise<unknown>) => Promise<unknown>
+        tokenExpiresAt: number | null
+        signInRetryTimer: ReturnType<typeof setTimeout> | null
+        lastSignInAt: number | null
+        handleWsTokenRejected: () => void
       }
+      mocks.mockClient.login.mockClear()
+      return { ...mocks, internals }
+    }
 
-      await expect(internals.refreshToken()).rejects.toThrow('upstream login failed')
-      await expect(internals.refreshToken()).rejects.toThrow('temporarily throttled')
+    it('keeps using a token Leviton has not refused when a sign-in fails on the network', async () => {
+      const { mockAPI, mockClient, internals } = await launchWithToken()
+      mockClient.login.mockRejectedValue(new Error('connect ECONNREFUSED'))
+
+      await expect(internals.refreshToken()).rejects.toThrow('ECONNREFUSED')
+
+      await expect(internals.ensureValidToken()).resolves.toBe('test-token')
       expect(mockClient.login).toHaveBeenCalledTimes(1)
+      await mockAPI.emit('shutdown')
     })
 
-    it('should allow refresh retry after cooldown window', async () => {
-      const { mockLog, mockAPI, mockClient } = setupMocks()
-      const platform = new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
+    it('keeps sending requests with the token after Leviton rejects the password, and Leviton answers each one', async () => {
+      const { mockAPI, mockClient, internals } = await launchWithToken()
+      try {
+        const { AuthenticationError } = jest.requireActual<typeof import('../../src/errors')>('../../src/errors')
+        mockClient.login.mockRejectedValue(new AuthenticationError('Unauthorized: login failed'))
 
-      mockClient.login
-        .mockRejectedValueOnce(new Error('upstream login failed'))
-        .mockResolvedValueOnce({ id: 'new-token', userId: 'user-123', ttl: 1200 })
+        await expect(internals.refreshToken()).rejects.toThrow('Unauthorized')
+        await expect(internals.ensureValidToken()).resolves.toBe('test-token')
 
-      const internals = platform as unknown as {
-        refreshToken: () => Promise<{ id: string }>
-        lastRefreshFailureAt: number | null
+        // Leviton refuses a request: it fails, and no sign-in starts outside the retry.
+        await expect(internals.withTokenRetry(() => Promise.reject(new AuthenticationError('Unauthorized')))).rejects.toThrow('Leviton rejected the sign-in')
+        await expect(internals.ensureValidToken()).resolves.toBe('test-token')
+        expect(mockClient.login).toHaveBeenCalledTimes(1)
+      } finally {
+        await mockAPI.emit('shutdown')
       }
+    })
 
-      await expect(internals.refreshToken()).rejects.toThrow('upstream login failed')
-      internals.lastRefreshFailureAt = Date.now() - 11_000
+    it('uses the token until it expires when a sign-in shortly before expiry fails', async () => {
+      const { mockAPI, mockClient, internals } = await launchWithToken()
+      try {
+        mockClient.login.mockRejectedValue(new Error('connect ECONNREFUSED'))
+        internals.tokenExpiresAt = Date.now() + 60_000
 
-      await expect(internals.refreshToken()).resolves.toMatchObject({ id: 'new-token' })
-      expect(mockClient.login).toHaveBeenCalledTimes(2)
+        await expect(internals.ensureValidToken()).resolves.toBe('test-token')
+        expect(mockClient.login).toHaveBeenCalledTimes(1)
+      } finally {
+        await mockAPI.emit('shutdown')
+      }
+    })
+
+    it('signs in only from the retry while sign-in fails, even between retries', async () => {
+      const { mockAPI, mockClient, internals } = await launchWithToken()
+      try {
+        mockClient.login.mockRejectedValue(new Error('connect ECONNREFUSED'))
+        await expect(internals.refreshToken()).rejects.toThrow('ECONNREFUSED')
+        // As when a retry is running startup: no timer is pending.
+        clearTimeout(internals.signInRetryTimer ?? undefined)
+        internals.signInRetryTimer = null
+
+        await expect(internals.refreshToken()).rejects.toThrow('Could not sign in')
+        expect(mockClient.login).toHaveBeenCalledTimes(1)
+      } finally {
+        await mockAPI.emit('shutdown')
+      }
+    })
+
+    it('pauses the WebSocket when it refuses the token while sign-in fails, and reconnects after the next sign-in', async () => {
+      jest.useFakeTimers()
+      const { mockAPI, mockClient, internals } = await launchWithToken()
+      try {
+        const { createWebSocket } = require('../../src/api/websocket')
+        const socket = createWebSocket.mock.results[createWebSocket.mock.results.length - 1].value
+        mockClient.login.mockRejectedValue(new Error('connect ECONNREFUSED'))
+        await expect(internals.refreshToken()).rejects.toThrow('ECONNREFUSED')
+        internals.lastSignInAt = Date.now() - 10 * 60 * 1000
+
+        internals.handleWsTokenRejected()
+        await jest.advanceTimersByTimeAsync(0)
+        expect(socket.pause).toHaveBeenCalled()
+
+        mockClient.login.mockResolvedValue({ id: 'test-token-2', userId: 'user-123' })
+        await jest.advanceTimersByTimeAsync(15_000)
+        expect(socket.forceReconnect).toHaveBeenCalled()
+      } finally {
+        await mockAPI.emit('shutdown')
+        jest.useRealTimers()
+      }
+    })
+
+    it('fails at once when the token has expired and sign-in fails', async () => {
+      const { mockAPI, mockClient, internals } = await launchWithToken()
+      mockClient.login.mockRejectedValue(new Error('connect ECONNREFUSED'))
+      internals.tokenExpiresAt = Date.now() - 1000
+
+      await expect(internals.ensureValidToken()).rejects.toThrow('ECONNREFUSED')
+      await expect(internals.ensureValidToken()).rejects.toThrow('Could not sign in')
+      expect(mockClient.login).toHaveBeenCalledTimes(1)
+      await mockAPI.emit('shutdown')
+    })
+  })
+
+  describe('a sign-in that fails without a password answer', () => {
+    it('fails requests at once and signs in again after 15 seconds, then 30, up to 5 minutes', async () => {
+      jest.useFakeTimers()
+      try {
+        const { mockLog, mockAPI, mockClient } = setupMocks()
+        const platform = new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
+        await mockAPI.emit('didFinishLaunching')
+        const internals = platform as unknown as {
+          refreshToken: () => Promise<unknown>
+          ensureValidToken: () => Promise<string>
+          withTokenRetry: (operation: (token: string) => Promise<unknown>) => Promise<unknown>
+        }
+        const { AuthenticationError } = jest.requireActual<typeof import('../../src/errors')>('../../src/errors')
+        mockClient.login.mockClear()
+        mockClient.login.mockRejectedValue(new Error('connect ECONNREFUSED'))
+
+        // Leviton refuses the token, and the sign-in that follows fails.
+        await expect(internals.withTokenRetry(() => Promise.reject(new AuthenticationError('Unauthorized')))).rejects.toThrow('ECONNREFUSED')
+        expect(mockLog.mock.calls.some((call: unknown[]) => String(call[0]).includes('Could not sign in to My Leviton'))).toBe(true)
+        // Until the retry, a refused request fails at once and does not sign in.
+        await expect(internals.withTokenRetry(() => Promise.reject(new AuthenticationError('Unauthorized')))).rejects.toThrow('tries again within 15 seconds')
+        await expect(internals.refreshToken()).rejects.toThrow('Could not sign in')
+        expect(mockClient.login).toHaveBeenCalledTimes(1)
+
+        await jest.advanceTimersByTimeAsync(14_000)
+        expect(mockClient.login).toHaveBeenCalledTimes(1)
+        await jest.advanceTimersByTimeAsync(1_000)
+        expect(mockClient.login).toHaveBeenCalledTimes(2)
+        await jest.advanceTimersByTimeAsync(30_000)
+        expect(mockClient.login).toHaveBeenCalledTimes(3)
+        // 1, 2 and 4 minutes, then every 5.
+        await jest.advanceTimersByTimeAsync((60 + 120 + 240 + 300) * 1000)
+        expect(mockClient.login).toHaveBeenCalledTimes(7)
+        await jest.advanceTimersByTimeAsync(299_000)
+        expect(mockClient.login).toHaveBeenCalledTimes(7)
+
+        mockClient.login.mockResolvedValue({ id: 'test-token-2', userId: 'user-123' })
+        await jest.advanceTimersByTimeAsync(1_000)
+        expect(mockClient.login).toHaveBeenCalledTimes(8)
+        await expect(internals.ensureValidToken()).resolves.toBe('test-token-2')
+        expect(mockLog.mock.calls.some((call: unknown[]) => String(call[0]).includes('Sign-in to My Leviton works again'))).toBe(true)
+        await mockAPI.emit('shutdown')
+      } finally {
+        jest.useRealTimers()
+      }
+    })
+
+    it('tries again after startup finishes when the retry comes due while startup is still running', async () => {
+      jest.useFakeTimers()
+      try {
+        const { mockLog, mockAPI, mockClient } = setupMocks()
+        const { AuthenticationError } = jest.requireActual<typeof import('../../src/errors')>('../../src/errors')
+        let listDevices: (devices: unknown[]) => void = () => {}
+        mockClient.getDevices.mockReturnValueOnce(new Promise(resolve => { listDevices = resolve }))
+        const platform = new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
+        const internals = platform as unknown as {
+          refreshToken: () => Promise<unknown>
+          signInFailure: string | null
+          discoveryComplete: boolean
+        }
+        const launching = mockAPI.emit('didFinishLaunching')
+        await jest.advanceTimersByTimeAsync(0)
+        expect(mockClient.getDevices).toHaveBeenCalled()
+
+        // While discovery waits on the device list, a sign-in is refused.
+        mockClient.login.mockRejectedValueOnce(new AuthenticationError('Unauthorized: login failed'))
+        await expect(internals.refreshToken()).rejects.toThrow('Unauthorized')
+        // The retry comes due while startup still runs.
+        await jest.advanceTimersByTimeAsync(60_000)
+        listDevices([])
+        await launching
+        expect(internals.discoveryComplete).toBe(true)
+        expect(internals.signInFailure).toBe('rejected')
+
+        await jest.advanceTimersByTimeAsync(60_000)
+
+        expect(internals.signInFailure).toBeNull()
+        await mockAPI.emit('shutdown')
+      } finally {
+        jest.useRealTimers()
+      }
     })
   })
 })
@@ -2535,8 +2836,8 @@ describeWithSqlite('PagerDuty signals', () => {
     const platform = new LevitonDecoraSmartPlatform(mocks.mockLog, config, mocks.mockAPI)
     await mocks.mockAPI.emit('didFinishLaunching')
     return platform as unknown as {
-      refreshToken: () => Promise<unknown>
-      lastRefreshFailureAt: number | null
+      refreshToken: (fromRetry?: boolean) => Promise<unknown>
+      signInRetryTimer: ReturnType<typeof setTimeout> | null
     }
   }
 
@@ -2582,12 +2883,46 @@ describeWithSqlite('PagerDuty signals', () => {
     expect(readActive()).toEqual({ 'auth-failed': 1, 'cloud-offline': 0 })
   })
 
-  it('turns on auth-failed when discovery is refused after a successful sign-in, because the plugin stops', async () => {
+  it('turns on auth-failed when discovery is refused after a successful sign-in, and retries startup', async () => {
     mocks.mockClient.getResidentialPermissions.mockRejectedValue(new AuthenticationError('Forbidden: Forbidden'))
     await launch(signalsConfig)
 
-    expect(mocks.mockLog).toHaveBeenCalledWith(expect.stringContaining('will not be retried'))
+    expect(mocks.mockLog).toHaveBeenCalledWith(expect.stringContaining('retrying in'))
     expect(readActive()).toEqual({ 'auth-failed': 1, 'cloud-offline': 0 })
+  })
+
+  it('keeps auth-failed on through startup retries while discovery stays refused', async () => {
+    jest.useFakeTimers()
+    try {
+      mocks.mockClient.getResidentialPermissions.mockRejectedValue(new AuthenticationError('Forbidden: Forbidden'))
+      await launch(signalsConfig)
+      expect(readActive()['auth-failed']).toBe(1)
+      const writtenAt = (): number => {
+        const db = new sqlite!.DatabaseSync(join(storagePath, 'homebridge-pagerduty', 'signals-2026-10-24', 'signals.sqlite'))
+        try {
+          const row = db.prepare("SELECT updated_at FROM signals WHERE signal = 'auth-failed'").get() as { updated_at: number }
+          return row.updated_at
+        } finally {
+          db.close()
+        }
+      }
+      const before = writtenAt()
+
+      // The startup retry signs in fine and is refused again. The signal is not
+      // turned off and back on in between (that would resolve and re-open the page).
+      await jest.advanceTimersByTimeAsync(15_000)
+      expect(mocks.mockClient.login).toHaveBeenCalledTimes(2)
+      expect(readActive()['auth-failed']).toBe(1)
+      expect(writtenAt()).toBe(before)
+
+      // Once the account loads, it clears.
+      mocks.mockClient.getResidentialPermissions.mockResolvedValue([{ residentialAccountId: 'account-123' }])
+      await jest.advanceTimersByTimeAsync(30_000)
+      expect(readActive()['auth-failed']).toBe(0)
+      await mocks.mockAPI.emit('shutdown')
+    } finally {
+      jest.useRealTimers()
+    }
   })
 
   it('follows a token refresh that is rejected and then accepted', async () => {
@@ -2596,18 +2931,23 @@ describeWithSqlite('PagerDuty signals', () => {
     mocks.mockClient.login.mockRejectedValueOnce(new AuthenticationError('Unauthorized: Unauthorized'))
     await expect(platform.refreshToken()).rejects.toThrow('Unauthorized')
     expect(readActive()['auth-failed']).toBe(1)
+    // While the retry is pending, nothing else signs in.
+    await expect(platform.refreshToken()).rejects.toThrow('Leviton rejected the sign-in')
+    expect(mocks.mockClient.login).toHaveBeenCalledTimes(2) // startup and the rejected refresh
 
-    platform.lastRefreshFailureAt = null
-    await platform.refreshToken()
+    // Run the scheduled retry now.
+    clearTimeout(platform.signInRetryTimer ?? undefined)
+    platform.signInRetryTimer = null
+    await platform.refreshToken(true)
     expect(readActive()['auth-failed']).toBe(0)
   })
 
-  it('does not count a throttled refresh or a network failure as a rejected sign-in', async () => {
+  it('does not count a network failure, or the wait after it, as a rejected sign-in', async () => {
     const platform = await launch(signalsConfig)
 
     mocks.mockClient.login.mockRejectedValueOnce(new Error('connect ECONNREFUSED'))
     await expect(platform.refreshToken()).rejects.toThrow('ECONNREFUSED')
-    await expect(platform.refreshToken()).rejects.toThrow('temporarily throttled')
+    await expect(platform.refreshToken()).rejects.toThrow('Could not sign in')
 
     expect(readActive()['auth-failed']).toBe(0)
   })

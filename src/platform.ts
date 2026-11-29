@@ -81,7 +81,19 @@ const POWER_OFF: PowerState = 'OFF'
 
 // Token refresh buffer (refresh a few minutes before expiry)
 const TOKEN_REFRESH_BUFFER_MS = 5 * 60 * 1000
-const TOKEN_REFRESH_FAILURE_COOLDOWN_MS = 10 * 1000
+// After Leviton rejects the password, sign-in is tried again after 1 minute,
+// then twice as long each time, up to every 30 minutes. Leviton counts failed
+// sign-ins, so the plugin must not keep trying at its poll rate.
+const SIGN_IN_RETRY_MIN_MS = 60 * 1000
+const SIGN_IN_RETRY_MAX_MS = 30 * 60 * 1000
+// After a sign-in that failed any other way (timeout, network, 5xx), it is
+// tried again after 15 seconds, then twice as long each time, up to every 5
+// minutes, so a long outage is not met with a sign-in on every poll and write.
+const SIGN_IN_UNAVAILABLE_RETRY_MIN_MS = 15 * 1000
+const SIGN_IN_UNAVAILABLE_RETRY_MAX_MS = 5 * 60 * 1000
+// The WebSocket asks for a new token when it goes silent on the current one;
+// within this long after a sign-in the token is not the problem, so it does not.
+const RECENT_SIGN_IN_MS = 5 * 60 * 1000
 const POLL_DEVICE_CONCURRENCY = 4
 
 // Self-healing startup: if initial device discovery fails (e.g. a transient
@@ -264,7 +276,23 @@ export class LevitonDecoraSmartPlatform {
   private signInStoppedReason: string | null = null
   private tokenExpiresAt: number | null = null
   private tokenRefreshPromise: Promise<LoginResponse> | null = null
-  private lastRefreshFailureAt: number | null = null
+  // When a sign-in last succeeded.
+  private lastSignInAt: number | null = null
+  // Set while sign-in fails: 'rejected' when Leviton refused the email and
+  // password, 'unavailable' for any other failure. Only the retry timer signs
+  // in then. Requests keep using the current token until it expires, and
+  // Leviton accepts or refuses each one.
+  private signInFailure: 'rejected' | 'unavailable' | null = null
+  private signInRetryMs = SIGN_IN_RETRY_MIN_MS
+  private signInRetryTimer: ReturnType<typeof setTimeout> | null = null
+  // Devices Leviton refused even with a freshly issued token. A refusal for one
+  // of them does not start another sign-in.
+  private readonly refusedDeviceIds = new Set<string>()
+  // True while startup (discovery) is running, so two timers cannot run it at once.
+  private isInitializing = false
+  // Set when discovery is refused (401/403) after a successful sign-in, so that
+  // sign-in alone does not clear the auth-failed signal at each retry.
+  private isAccountAccessRefused = false
   
   // WebSocket connection
   private webSocket: LevitonWebSocket | null = null
@@ -448,24 +476,34 @@ export class LevitonDecoraSmartPlatform {
    * outage at startup doesn't leave the plugin permanently inert.
    */
   private async initialize(): Promise<void> {
+    if (this.isInitializing) {
+      return
+    }
+    this.isInitializing = true
     try {
       await this.discoverAndSetup()
       this.initAttempt = 0
     } catch (error) {
-      // Permanent misconfiguration (bad credentials, invalid config) won't fix
-      // itself — don't hammer the API. Everything else is treated as transient.
-      if (error instanceof AuthenticationError || error instanceof ConfigurationError) {
-        // Also covers a 401/403 after a successful sign-in: the plugin stops
-        // here either way, and without this nothing would page.
-        if (error instanceof AuthenticationError) {
-          this.signals?.recordSignInResult(true)
-        }
+      // An invalid configuration will not fix itself.
+      if (error instanceof ConfigurationError) {
         this.log.error(`Initialization failed and will not be retried automatically: ${sanitizeError(error)}`)
         if (!this.currentLoginResponse) {
-          this.signInStoppedReason = 'sign-in to My Leviton failed and is not retried until Homebridge restarts'
+          this.signInStoppedReason = 'the plugin configuration is invalid; see the Homebridge log'
           this.answerSignInWaiters(new Error(this.signInStoppedReason))
         }
         return
+      }
+      // A failed sign-in is retried on its own schedule (see
+      // enterSignInFailed), which runs startup again once sign-in works.
+      if (this.signInFailure !== null) {
+        this.scheduleSignInRetry()
+        return
+      }
+      // A 401 or 403 after a successful sign-in pages, and startup is retried
+      // like any other failure.
+      if (error instanceof AuthenticationError) {
+        this.isAccountAccessRefused = true
+        this.signals?.recordSignInResult(true)
       }
 
       this.initAttempt++
@@ -480,6 +518,8 @@ export class LevitonDecoraSmartPlatform {
         `Initialization failed (attempt ${this.initAttempt}), retrying in ${Math.round(delay / 1000)}s: ${sanitizeError(error)}`,
       )
       this.scheduleInitializeRetry(delay)
+    } finally {
+      this.isInitializing = false
     }
   }
 
@@ -660,6 +700,10 @@ export class LevitonDecoraSmartPlatform {
     // Get residential permissions — iterate all accounts/residences and merge devices.
     this.log.info('Loading residence information...')
     const permissions = await this.client.getResidentialPermissions(personId, token, debugLog)
+    if (this.isAccountAccessRefused) {
+      this.isAccountAccessRefused = false
+      this.signals?.recordSignInResult(false)
+    }
 
     if (!permissions.length) {
       throw new Error('No residential permissions found')
@@ -813,6 +857,8 @@ export class LevitonDecoraSmartPlatform {
           // Surface real-time push connectivity on the optional status sensor and
           // feed reconnect counts into diagnostics.
           onConnectionChange: (connected: boolean) => this.handleWsConnectionChange(connected),
+          // Leviton goes silent on a token it no longer accepts.
+          onTokenRejected: () => this.handleWsTokenRejected(),
         },
       )
     } catch (err) {
@@ -1628,10 +1674,7 @@ export class LevitonDecoraSmartPlatform {
       return fallbackStatus ?? { power: POWER_OFF, brightness: 0, minLevel: 1, maxLevel: 100 }
     }
     try {
-      const raw = await this.withTokenRetry(async () => {
-        const token = await this.ensureValidToken()
-        return this.client.getDeviceStatus(device.id, token)
-      })
+      const raw = await this.withTokenRetry(token => this.client.getDeviceStatus(device.id, token), String(device.id))
       this.noteDeviceRequestSucceeded()
       const { state, invalid } = readDeviceState(raw)
       if (invalid.includes('power')) {
@@ -2014,14 +2057,14 @@ export class LevitonDecoraSmartPlatform {
     try {
       await this.withinWriteBudget(
         signal =>
-          this.withTokenRetry(async () => {
-            await this.waitForFirstSignIn(signal)
-            const token = await this.ensureValidToken()
-            await this.client.setDeviceState(device.id, token, state, {
-              signal,
-              canRetry: isCurrent,
-            })
-          }),
+          this.waitForFirstSignIn(signal).then(() =>
+            this.withTokenRetry(async token => {
+              await this.client.setDeviceState(device.id, token, state, {
+                signal,
+                canRetry: isCurrent,
+              })
+            }, key),
+          ),
         controller => {
           writeController = controller
           this.activeWriteAbort.set(key, controller)
@@ -2213,6 +2256,9 @@ export class LevitonDecoraSmartPlatform {
     if (this.signInStoppedReason !== null) {
       return Promise.reject(new Error(this.signInStoppedReason))
     }
+    if (this.signInFailure !== null) {
+      return Promise.reject(this.signInFailureError())
+    }
     if (this.signInAttempts === 0 && this.hasStartedSigningIn) {
       return Promise.reject(new Error(`${NOT_SIGNED_IN_MESSAGE}: the next sign-in attempt has not started`))
     }
@@ -2258,6 +2304,7 @@ export class LevitonDecoraSmartPlatform {
    */
   private setLoginResponse(loginResponse: LoginResponse): void {
     this.currentLoginResponse = loginResponse
+    this.lastSignInAt = Date.now()
     this.answerSignInWaiters(null)
     if (typeof loginResponse.ttl === 'number' && Number.isFinite(loginResponse.ttl)) {
       this.tokenExpiresAt = Date.now() + loginResponse.ttl * 1000
@@ -2277,32 +2324,188 @@ export class LevitonDecoraSmartPlatform {
     return Date.now() >= this.tokenExpiresAt - TOKEN_REFRESH_BUFFER_MS
   }
 
-  /**
-   * Retry once on authentication errors
-   */
-  private async withTokenRetry<T>(operation: () => Promise<T>): Promise<T> {
-    try {
-      return await operation()
-    } catch (err) {
-      if (err instanceof AuthenticationError) {
-        this.log.warn('Authentication failed, refreshing token and retrying...')
-        await this.refreshToken()
-        this.diagnostics.retry()
-        return await operation()
-      }
-      throw err
+  /** The current token, until it expires. */
+  private usableToken(): string | null {
+    const token = this.currentLoginResponse?.id
+    if (!token) {
+      return null
     }
+    if (this.tokenExpiresAt !== null && Date.now() >= this.tokenExpiresAt) {
+      return null
+    }
+    return token
   }
 
   /**
-   * Ensures a valid token is available
+   * Runs `operation` with the current token. If Leviton refuses it, signs in
+   * again once and retries, unless a newer token is already in use (then that
+   * one is used) or `deviceId` was refused even with a fresh token before.
+   */
+  private async withTokenRetry<T>(operation: (token: string) => Promise<T>, deviceId?: string): Promise<T> {
+    const token = await this.ensureValidToken()
+    try {
+      const result = await operation(token)
+      if (deviceId !== undefined) {
+        this.refusedDeviceIds.delete(deviceId)
+      }
+      return result
+    } catch (err) {
+      if (!(err instanceof AuthenticationError)) {
+        throw err
+      }
+      // Another request already signed in again: use its token.
+      const current = this.currentLoginResponse?.id
+      if (current && current !== token) {
+        return await operation(current)
+      }
+      // This device was already refused with a token that had just been issued:
+      // the device, not the token, is the problem.
+      if (deviceId !== undefined && this.refusedDeviceIds.has(deviceId)) {
+        throw err
+      }
+      this.log.debug('Leviton refused the token; signing in again')
+      const login = await this.refreshToken()
+      this.diagnostics.retry()
+      try {
+        return await operation(login.id)
+      } catch (retryErr) {
+        if (retryErr instanceof AuthenticationError && deviceId !== undefined) {
+          this.refusedDeviceIds.add(deviceId)
+          this.log.debug(`Leviton refused device ${deviceId} with a new token; it will not cause another sign-in`)
+        }
+        throw retryErr
+      }
+    }
+  }
+
+  /** The error for any request that needs a token while sign-in fails. */
+  private signInFailureError(): Error {
+    if (this.signInFailure === 'rejected') {
+      return new AuthenticationError(
+        `Leviton rejected the sign-in; the plugin tries again within ${this.describeRetry()}`,
+      )
+    }
+    return new Error(`Could not sign in to My Leviton; the plugin tries again within ${this.describeRetry()}`)
+  }
+
+  private describeRetry(): string {
+    if (this.signInRetryMs < 60_000) {
+      return `${Math.round(this.signInRetryMs / 1000)} seconds`
+    }
+    const minutes = Math.round(this.signInRetryMs / 60_000)
+    return minutes === 1 ? '1 minute' : `${minutes} minutes`
+  }
+
+  /**
+   * A sign-in failed. Sign-in is tried again on a growing interval instead of
+   * on every poll and write: from 1 minute up to 30 when Leviton rejected the
+   * password, from 15 seconds up to 5 minutes for any other failure. Requests
+   * keep using the current token until it expires, and Leviton accepts or
+   * refuses each one; with no token left, they fail at once.
+   */
+  private enterSignInFailed(kind: 'rejected' | 'unavailable', err: unknown): void {
+    // The sign-in retry below runs startup again; a pending startup retry would
+    // sign in outside the backoff.
+    if (this.initRetryTimer) {
+      clearTimeout(this.initRetryTimer)
+      this.initRetryTimer = null
+    }
+    const previous = this.signInFailure
+    if (kind === 'rejected') {
+      if (previous !== 'rejected') {
+        this.signInFailure = 'rejected'
+        this.signInRetryMs = SIGN_IN_RETRY_MIN_MS
+        this.log.error(
+          `Leviton rejected the sign-in. Check the email and password in the plugin settings. The plugin tries again in ${this.describeRetry()}, then less often, up to every 30 minutes.`,
+        )
+      } else {
+        this.signInRetryMs = Math.min(this.signInRetryMs * 2, SIGN_IN_RETRY_MAX_MS)
+        this.log.warn(`Leviton still rejects the sign-in; trying again in ${this.describeRetry()}`)
+      }
+      this.answerSignInWaiters(this.signInFailureError())
+    } else if (previous === 'rejected') {
+      // A network failure says nothing about the password: keep the slower schedule.
+      this.log.debug(`Sign-in retry failed: ${sanitizeError(err)}; trying again in ${this.describeRetry()}`)
+    } else if (previous === null) {
+      this.signInFailure = 'unavailable'
+      this.signInRetryMs = SIGN_IN_UNAVAILABLE_RETRY_MIN_MS
+      this.log.warn(
+        `Could not sign in to My Leviton: ${sanitizeError(err)}. The plugin tries again in ${this.describeRetry()}, then less often, up to every 5 minutes.`,
+      )
+    } else {
+      this.signInRetryMs = Math.min(this.signInRetryMs * 2, SIGN_IN_UNAVAILABLE_RETRY_MAX_MS)
+      this.log.debug(`Sign-in still fails: ${sanitizeError(err)}; trying again in ${this.describeRetry()}`)
+    }
+    this.scheduleSignInRetry()
+  }
+
+  private leaveSignInFailed(): void {
+    if (this.signInFailure === null) {
+      return
+    }
+    this.signInFailure = null
+    this.signInRetryMs = SIGN_IN_RETRY_MIN_MS
+    if (this.signInRetryTimer) {
+      clearTimeout(this.signInRetryTimer)
+      this.signInRetryTimer = null
+    }
+    this.log.info('Sign-in to My Leviton works again')
+  }
+
+  private scheduleSignInRetry(): void {
+    if (this.isShuttingDown || this.signInRetryTimer) {
+      return
+    }
+    this.signInRetryTimer = setTimeout(() => {
+      this.signInRetryTimer = null
+      if (!this.discoveryComplete) {
+        // A startup that is still running would ignore a second start, and
+        // this retry would be lost: wait one more interval instead.
+        if (this.isInitializing) {
+          this.scheduleSignInRetry()
+          return
+        }
+        // Startup never finished: run it again, which signs in first.
+        void this.initialize()
+        return
+      }
+      this.refreshToken(true).catch(err => {
+        this.log.debug(`Sign-in retry failed: ${sanitizeError(err)}`)
+        // enterSignInFailed has scheduled the next attempt; make sure of it.
+        if (this.signInFailure !== null) {
+          this.scheduleSignInRetry()
+        }
+      })
+    }, this.signInRetryMs)
+  }
+
+  /**
+   * Returns a token for a request: the current one until it expires, whether
+   * or not a sign-in has failed since. Leviton accepts or refuses each request.
+   * With no token left while sign-in fails, the request fails at once.
    */
   private async ensureValidToken(): Promise<string> {
-    if (this.currentLoginResponse && !this.isTokenExpiringSoon()) {
-      return this.currentLoginResponse.id
+    const token = this.usableToken()
+    if (this.signInFailure !== null) {
+      if (token) {
+        return token
+      }
+      throw this.signInFailureError()
     }
-    const loginResponse = await this.refreshToken()
-    return loginResponse.id
+    if (token && !this.isTokenExpiringSoon()) {
+      return token
+    }
+    try {
+      const loginResponse = await this.refreshToken()
+      return loginResponse.id
+    } catch (err) {
+      // A sign-in a few minutes before expiry failed: the token still works.
+      const stillValid = this.usableToken()
+      if (stillValid) {
+        return stillValid
+      }
+      throw err
+    }
   }
 
   /**
@@ -2314,11 +2517,19 @@ export class LevitonDecoraSmartPlatform {
     this.hasStartedSigningIn = true
     try {
       const loginResponse = await this.client.login(this.config.email, this.config.password, debugLog)
-      this.signals?.recordSignInResult(false)
+      // While discovery is refused, a working sign-in alone does not end the
+      // auth-failed signal; loading the account does.
+      if (!this.isAccountAccessRefused) {
+        this.signals?.recordSignInResult(false)
+      }
+      this.leaveSignInFailed()
       return loginResponse
     } catch (err) {
       if (err instanceof AuthenticationError) {
         this.signals?.recordSignInResult(true)
+        this.enterSignInFailed('rejected', err)
+      } else if (!(err instanceof ConfigurationError)) {
+        this.enterSignInFailed('unavailable', err)
       }
       if (!this.currentLoginResponse) {
         this.answerSignInWaiters(new Error(`${NOT_SIGNED_IN_MESSAGE}: the sign-in failed`))
@@ -2330,20 +2541,15 @@ export class LevitonDecoraSmartPlatform {
   }
 
   /**
-   * Refreshes the authentication token
+   * Signs in again for a new token. While sign-in fails, only the retry timer
+   * (`fromRetry`) signs in; anything else gets the failure at once.
    */
-  private async refreshToken(): Promise<LoginResponse> {
+  private async refreshToken(fromRetry = false): Promise<LoginResponse> {
     if (this.tokenRefreshPromise) {
       return this.tokenRefreshPromise
     }
-
-    if (
-      this.lastRefreshFailureAt !== null &&
-      Date.now() - this.lastRefreshFailureAt < TOKEN_REFRESH_FAILURE_COOLDOWN_MS
-    ) {
-      const remainingMs = TOKEN_REFRESH_FAILURE_COOLDOWN_MS - (Date.now() - this.lastRefreshFailureAt)
-      this.log.debug(`Token refresh throttled after recent failure (${Math.ceil(remainingMs / 1000)}s remaining)`)
-      throw new AuthenticationError('Token refresh temporarily throttled after recent failure')
+    if (this.signInFailure !== null && !fromRetry) {
+      throw this.signInFailureError()
     }
 
     this.tokenRefreshPromise = (async () => {
@@ -2356,7 +2562,6 @@ export class LevitonDecoraSmartPlatform {
         this.webSocket.forceReconnect()
       }
 
-      this.lastRefreshFailureAt = null
       this.lastTokenRefreshAt = Date.now()
       this.diagnostics.tokenRefresh()
       this.log.info('Token refreshed successfully')
@@ -2365,9 +2570,6 @@ export class LevitonDecoraSmartPlatform {
 
     try {
       return await this.tokenRefreshPromise
-    } catch (err) {
-      this.lastRefreshFailureAt = Date.now()
-      throw err
     } finally {
       this.tokenRefreshPromise = null
     }
@@ -2444,10 +2646,7 @@ export class LevitonDecoraSmartPlatform {
   private async fetchAndApplyDeviceStatus(device: DeviceInfo): Promise<void> {
     const requestedAt = Date.now()
     // Fetch actual device status from API (bypass getStatus to avoid fallback values)
-    const raw = await this.withTokenRetry(async () => {
-      const token = await this.ensureValidToken()
-      return this.client.getDeviceStatus(device.id, token)
-    })
+    const raw = await this.withTokenRetry(token => this.client.getDeviceStatus(device.id, token), String(device.id))
     const roundTrip = Date.now() - requestedAt
     this.noteDeviceRequestSucceeded()
     const { state, invalid } = readDeviceState(raw)
@@ -2764,6 +2963,11 @@ export class LevitonDecoraSmartPlatform {
       this.initRetryTimer = null
     }
 
+    if (this.signInRetryTimer) {
+      clearTimeout(this.signInRetryTimer)
+      this.signInRetryTimer = null
+    }
+
     for (const [deviceId, pending] of this.pendingWrites) {
       clearTimeout(pending.timer)
       this.finishHomeKitWrite(deviceId)
@@ -2805,6 +3009,30 @@ export class LevitonDecoraSmartPlatform {
     if (err instanceof ApiResponseError && err.httpStatus === 429) {
       this.diagnostics.throttle()
     }
+  }
+
+  /**
+   * The WebSocket answered the challenge twice in a row and Leviton never said
+   * ready, which is how it treats a token it no longer accepts. Sign in again,
+   * unless a sign-in just happened (then the token is not the problem).
+   */
+  private handleWsTokenRejected(): void {
+    if (this.lastSignInAt !== null && Date.now() - this.lastSignInAt < RECENT_SIGN_IN_MS) {
+      this.log.debug('WebSocket did not accept the token, but a sign-in just happened; not signing in again')
+      return
+    }
+    this.log.debug('WebSocket did not accept the token; signing in again')
+    this.refreshToken().then(
+      () => this.log.info('Signed in again because the WebSocket did not accept the token'),
+      err => {
+        this.log.debug(`Sign-in after the WebSocket refused the token failed: ${sanitizeError(err)}`)
+        // Reconnecting with a token Leviton does not accept only fails again;
+        // the next sign-in that works reconnects the socket.
+        if (this.signInFailure !== null) {
+          this.webSocket?.pause()
+        }
+      },
+    )
   }
 
   /**
@@ -2900,9 +3128,7 @@ export class LevitonDecoraSmartPlatform {
           ? null
           : Math.round((this.tokenExpiresAt - Date.now()) / 1000),
       tokenLastRefreshAt: () => this.lastTokenRefreshAt,
-      tokenRefreshFailureActive: () =>
-        this.lastRefreshFailureAt !== null &&
-        Date.now() - this.lastRefreshFailureAt < TOKEN_REFRESH_FAILURE_COOLDOWN_MS,
+      tokenRefreshFailureActive: () => this.signInFailure !== null,
       pollingCadenceSec: () => this.pollingCadenceSeconds(),
     }
   }

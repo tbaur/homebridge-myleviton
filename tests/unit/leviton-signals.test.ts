@@ -46,6 +46,21 @@ describe('LevitonSignals', () => {
   })
 
   describe('cloud-offline', () => {
+    it('starts the grace period again when sign-in works after a rejection', () => {
+      signals.start()
+      signals.recordSignInResult(true)
+      // While rejected, the plugin reports the cloud unreachable long enough to confirm it.
+      signals.setCloudReachable(false)
+      jest.advanceTimersByTime(CLOUD_OFFLINE_GRACE_MS)
+
+      signals.recordSignInResult(false)
+      expect(lastState(writer, SIGNAL_CLOUD_OFFLINE)?.active).toBe(false)
+
+      // Nothing reaches the cloud after the sign-in: that outage still pages.
+      jest.advanceTimersByTime(CLOUD_OFFLINE_GRACE_MS)
+      expect(lastState(writer, SIGNAL_CLOUD_OFFLINE)?.active).toBe(true)
+    })
+
     it('turns on only after the cloud has been unreachable since launch for the grace period', () => {
       signals.start()
       jest.advanceTimersByTime(CLOUD_OFFLINE_GRACE_MS - 1)

@@ -45,6 +45,8 @@ jest.mock('../../src/api/websocket', () => {
         socketUrl,
         initialReconnectDelay: 20,
         maxReconnectDelay: 200,
+        // Locally a handshake takes milliseconds; a short limit keeps silent-socket tests fast.
+        connectionTimeout: 1000,
       })
     },
   }
@@ -149,7 +151,7 @@ describe('platform against the fake Leviton server', () => {
     return accessory
   }
 
-  function logged(level: 'info' | 'warn', text: string): boolean {
+  function logged(level: 'info' | 'warn' | 'error', text: string): boolean {
     return homebridge.lines.some(line => line.level === level && line.message.includes(text))
   }
 
@@ -389,7 +391,7 @@ describe('platform against the fake Leviton server', () => {
       expect(readsOf(1002)).toBe(readsAfterStop)
     })
 
-    it('keeps polling an unlisted device whose read failed because sign-in failed', async () => {
+    it('keeps polling an unlisted device that Leviton refuses, even with a new token', async () => {
       fake.accounts[0].residenceIds = [100, 101]
       fake.setResidence(1002, 101)
       await startPlatform()
@@ -399,21 +401,19 @@ describe('platform against the fake Leviton server', () => {
       fake.failNext('deviceStatus', { status: 404, path: '/api/IotSwitches/1002' })
       await restart()
       await waitFor(() => fake.subscriptions.size === 1, 'subscription after restart')
-      // Leviton refuses the token for Zone Two twice, and the sign-in after the first refusal fails.
+      // Leviton refuses Zone Two with the current token and again with a new one.
       fake.failNext('deviceStatus', { status: 401, path: '/api/IotSwitches/1002' }, 2)
-      fake.failNext('login', { status: 502 }, 3)
-      const logins = fake.count('login')
-
-      await resync()
-      await waitFor(() => fake.count('login') === logins + 3, 'the failed sign-in', 6_000)
+      const readies = () => homebridge.lines.filter(line => line.message.includes('WebSocket authenticated and ready')).length
+      const readiesBefore = readies()
       const readsBefore = readsOf(1002)
-      // Right after a failed sign-in: the read is refused again and no sign-in is tried.
-      await resync()
-      await waitFor(() => readsOf(1002) === readsBefore + 1, 'the second refused read of Zone Two')
 
       await resync()
+      await waitFor(() => readsOf(1002) === readsBefore + 2, 'both refused reads of Zone Two')
+      // The sign-in in between reconnects the WebSocket; resync once that is done.
+      await waitFor(() => readies() >= readiesBefore + 2 && fake.subscriptions.size === 1, 'the WebSocket to reconnect')
+      await resync()
 
-      await waitFor(() => readsOf(1002) === readsBefore + 2, 'Zone Two to be read again')
+      await waitFor(() => readsOf(1002) > readsBefore + 2, 'Zone Two to be read again')
       expect(logged('info', 'Stopped polling "Zone Two"')).toBe(false)
     })
 
@@ -676,7 +676,8 @@ describe('platform against the fake Leviton server', () => {
       await expect(homekitWrite(zoneTwoOn(), true)).rejects.toBe(HAP_STATUS.SERVICE_COMMUNICATION_FAILURE)
       expect(Date.now() - started).toBeLessThan(2000)
       expect(fake.requests.some(request => request.route === 'setDevice')).toBe(false)
-      expect(logged('warn', 'not signed in to My Leviton yet')).toBe(true)
+      expect(logged('warn', 'failed after')).toBe(true)
+      expect(logged('warn', 'Could not sign in to My Leviton; the plugin tries again')).toBe(true)
     })
 
     it('fails at once when Leviton rejects the password at startup', async () => {
@@ -687,7 +688,7 @@ describe('platform against the fake Leviton server', () => {
 
       await expect(homekitWrite(zoneTwoOn(), true)).rejects.toBe(HAP_STATUS.SERVICE_COMMUNICATION_FAILURE)
       expect(Date.now() - started).toBeLessThan(2000)
-      expect(logged('warn', 'not retried until Homebridge restarts')).toBe(true)
+      expect(logged('error', 'Leviton rejected the sign-in')).toBe(true)
     })
 
     it('refuses a write to a device excluded in the settings instead of sending it', async () => {
@@ -954,6 +955,76 @@ describe('platform against the fake Leviton server', () => {
       expect(on.value).toBe(true)
 
       await waitFor(() => on.value === false, 'the re-read 3 s after the failure', 8000)
+    })
+  })
+
+  describe('sign-in', () => {
+    // Pretends the last sign-in was long ago, so a refused request is blamed on the token.
+    function signedInLongAgo(platform: LevitonDecoraSmartPlatform): void {
+      ;(platform as unknown as { lastSignInAt: number }).lastSignInAt = Date.now() - 10 * 60 * 1000
+    }
+
+    it('stops signing in after Leviton rejects a changed password, and Leviton refuses each write', async () => {
+      const platform = await startPlatform()
+      signedInLongAgo(platform)
+      fake.password = 'changed-password'
+      fake.revokeTokens()
+      const on = serviceOf(homebridge.accessories, 'Zone Two', 'Switch').getCharacteristic(fakeHap.Characteristic.On)
+
+      await expect(homekitWrite(on, true)).rejects.toBe(HAP_STATUS.SERVICE_COMMUNICATION_FAILURE)
+      expect(logged('error', 'Leviton rejected the sign-in')).toBe(true)
+      const logins = fake.count('login')
+      const writes = fake.count('setDevice')
+
+      await expect(homekitWrite(on, true)).rejects.toBe(HAP_STATUS.SERVICE_COMMUNICATION_FAILURE)
+
+      // The write goes to Leviton with the old token, which Leviton refuses; no sign-in starts.
+      expect(fake.count('login')).toBe(logins)
+      expect(fake.count('setDevice')).toBe(writes + 1)
+    })
+
+    it('signs in once for a device Leviton refuses, then blames the device', async () => {
+      const platform = await startPlatform()
+      const polling = () => (platform as unknown as { isPolling: boolean }).isPolling
+      fake.failNext('deviceStatus', { status: 401, path: '/api/IotSwitches/1001' }, 20)
+      const logins = fake.count('login')
+      const resync = async (): Promise<void> => {
+        const reads = readsOf(1001)
+        // A push clears the client's short status cache, so the resync reaches the server.
+        fake.push(1001, { power: reads % 2 === 0 ? 'OFF' : 'ON', rssi: -60, chgReason: 1 })
+        await waitFor(() => fake.subscriptions.size === 2, 'subscriptions')
+        fake.dropSockets()
+        await waitFor(() => readsOf(1001) > reads, 'the resync read')
+        await waitFor(() => !polling() && fake.subscriptions.size === 2, 'the resync poll to finish')
+      }
+
+      await resync()
+      expect(fake.count('login')).toBe(logins + 1)
+
+      await resync()
+      expect(fake.count('login')).toBe(logins + 1)
+    })
+
+    it('signs in again at once when Leviton revokes the token soon after startup', async () => {
+      await startPlatform()
+      fake.revokeTokens()
+      const on = serviceOf(homebridge.accessories, 'Zone Two', 'Switch').getCharacteristic(fakeHap.Characteristic.On)
+
+      await homekitWrite(on, true)
+
+      expect(fake.devices.get(1002)?.power).toBe('ON')
+    })
+
+    it('signs in again when the WebSocket goes silent on its token twice', async () => {
+      const platform = await startPlatform()
+      signedInLongAgo(platform)
+      fake.silentSocketTokens.add(fake.latestToken)
+      const logins = fake.count('login')
+
+      fake.dropSockets()
+
+      await waitFor(() => fake.count('login') === logins + 1, 'a new sign-in', 8000)
+      await waitFor(() => fake.subscriptions.size === 2, 'the socket to be ready with the new token', 8000)
     })
   })
 })
