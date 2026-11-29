@@ -387,6 +387,7 @@ describe('DiagnosticsCollector', () => {
         structuredLogs: true,
         connectivitySensor: true,
         pagerdutySignals: false,
+        removeMissingDevices: true,
         excludedModels: 1,
         excludedSerials: 2,
       })

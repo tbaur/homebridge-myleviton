@@ -150,6 +150,14 @@ const WRITE_COALESCE_MS = 50
 /** Abort reason when a newer HomeKit command replaces an in-flight write. */
 const WRITE_SUPERSEDED_MESSAGE = 'Write superseded by a newer HomeKit command'
 
+// Removing an accessory also removes it from its room, scenes and automations
+// in Home, so a device must be missing from complete discoveries at least this
+// far apart, and no more than this many accessories go at one startup.
+const MISSING_DEVICE_GRACE_MS = 24 * 60 * 60 * 1000
+const MAX_REMOVALS_PER_DISCOVERY = 3
+// No version of the plugin marked a device missing before this date.
+const MISSING_MARK_EARLIEST = Date.UTC(2026, 10, 1)
+
 // Optional cloud-connectivity status sensor
 const CONNECTIVITY_UUID_SEED = UUID_PREFIX + 'connectivity'
 const DEFAULT_CONNECTIVITY_NAME = 'Leviton Cloud'
@@ -174,6 +182,16 @@ function cacheableDevice(device: DeviceInfo): DeviceInfo {
   }
   // Only the fields Leviton sent are copied; one it left out stays absent, as before.
   return kept as DeviceInfo
+}
+
+/** "1 cached accessory", "2 cached accessories". */
+function countOf(count: number, one: string, many: string): string {
+  return `${count} ${count === 1 ? one : many}`
+}
+
+/** A serial as the plugin compares it: trimmed and upper case. */
+function normalizeSerial(serial: unknown): string {
+  return String(serial ?? '').trim().toUpperCase()
 }
 
 type HAP = HAPModule
@@ -257,6 +275,10 @@ export class LevitonDecoraSmartPlatform {
   // disagrees with it inside PUSH_TRUST_WINDOW_MS is dropped as stale.
   private lastPushes: Map<string, { at: number; power?: PowerState; brightness?: number }> = new Map()
   private lastPollCycleStartedAt = 0
+  // Cached accessories kept although an incomplete discovery did not list them,
+  // and those Leviton then refused, which are no longer polled this run.
+  private readonly unconfirmedDeviceIds = new Set<string>()
+  private readonly unpolledDeviceIds = new Set<string>()
 
   // Latest cloud command seen per device, so the switch's follow-up report gets its label
   private lastCloudCommands: Map<string, { at: number; source: ChangeSource; power?: PowerState }> = new Map()
@@ -451,7 +473,9 @@ export class LevitonDecoraSmartPlatform {
       // This is defensive - duplicates can occur due to race conditions in older versions
       this.deduplicateAccessories()
 
-      const { devices, loginResponse, residenceId, isComplete } = await this.discoverDevices()
+      const { devices, loginResponse, residenceId, isComplete, incompleteReasons } = await this.discoverDevices()
+      this.unconfirmedDeviceIds.clear()
+      this.unpolledDeviceIds.clear()
       
       this.setLoginResponse(loginResponse)
       this.residenceId = residenceId
@@ -464,6 +488,10 @@ export class LevitonDecoraSmartPlatform {
 
       if (devices.length === 0) {
         this.log.error('No devices found in your My Leviton account')
+        // Cached accessories still get their HomeKit handlers and are kept: an
+        // empty answer is never taken as proof that every device is gone.
+        const reasons = incompleteReasons.length > 0 ? incompleteReasons : ['Leviton listed no devices for your account']
+        await this.handleUnlistedAccessories(devices, false, reasons)
         this.discoveryComplete = true
         this.startDiagnostics()
         this.startPolling()
@@ -474,6 +502,7 @@ export class LevitonDecoraSmartPlatform {
       const excludedModels = (this.config.excludedModels || []).map(m => m.toUpperCase())
       const excludedSerials = (this.config.excludedSerials || []).map(s => s.toUpperCase())
 
+      const listedSerials = new Set(devices.map(device => normalizeSerial(device.serial)))
       let newDevices = 0
       let excludedCount = 0
       let statelessCount = 0
@@ -481,7 +510,7 @@ export class LevitonDecoraSmartPlatform {
 
       for (const device of devices) {
         if (this.isDeviceExcluded(device, excludedModels, excludedSerials)) {
-          const existingAccessory = this.findAccessoryByDevice(device)
+          const existingAccessory = this.findAccessoryByDevice(device, listedSerials)
           if (existingAccessory) {
             this.removeCachedAccessory(existingAccessory)
           }
@@ -493,7 +522,7 @@ export class LevitonDecoraSmartPlatform {
         // registered them as empty accessories, which HomeKit shows as "Not
         // Supported", so drop any such cached accessory.
         if (isStatelessControllerModel(device.model)) {
-          const existingAccessory = this.findAccessoryByDevice(device)
+          const existingAccessory = this.findAccessoryByDevice(device, listedSerials)
           if (existingAccessory) {
             this.removeCachedAccessory(existingAccessory)
           }
@@ -502,11 +531,15 @@ export class LevitonDecoraSmartPlatform {
         }
 
         // Check if we have a cached accessory for this device
-        const existingAccessory = this.findAccessoryByDevice(device)
+        const existingAccessory = this.findAccessoryByDevice(device, listedSerials)
         
         if (existingAccessory) {
           // Update cached accessory with fresh device data
           existingAccessory.context.device = cacheableDevice(device)
+          if (existingAccessory.context.missingSince !== undefined) {
+            delete existingAccessory.context.missingSince
+            this.log.info(`"${existingAccessory.displayName}" is back in your My Leviton account`)
+          }
           // Scrub any auth token persisted by older versions. The token is never
           // read from context (requests use the in-memory login response), and
           // persisting it leaks a live credential into the on-disk accessory cache.
@@ -527,23 +560,7 @@ export class LevitonDecoraSmartPlatform {
         }
       }
 
-      // Removal is safe only when every account and residence loaded. If one
-      // failed, its devices are missing from the list but still exist, so their
-      // cached accessories are set up from the cache instead.
-      let removedCount = 0
-      if (isComplete) {
-        removedCount = this.removeOrphanedAccessories(devices)
-      } else {
-        const unconfirmed = this.findUnlistedAccessories(devices)
-        if (unconfirmed.length > 0) {
-          this.log.warn(
-            `Some residences did not load, so ${unconfirmed.length} cached accessories were kept as they are. Restart Homebridge once Leviton is reachable to refresh them.`,
-          )
-        }
-        for (const accessory of unconfirmed) {
-          await this.setupService(accessory)
-        }
-      }
+      const removedCount = await this.handleUnlistedAccessories(devices, isComplete, incompleteReasons)
 
       this.lastCloudDeviceCount = devices.length
       this.lastStatelessCount = statelessCount
@@ -573,8 +590,10 @@ export class LevitonDecoraSmartPlatform {
     devices: DeviceInfo[]
     loginResponse: LoginResponse
     residenceId: string
-    /** False when any account, residence list or device list failed to load. */
+    /** False when any account, residence list or device list was missing, malformed or empty. */
     isComplete: boolean
+    /** Why the discovery is incomplete, in plain words for the log. */
+    incompleteReasons: string[]
   }> {
     const debugLog = (msg: string) => this.log.debug(msg)
     
@@ -597,11 +616,22 @@ export class LevitonDecoraSmartPlatform {
     this.log.info('Discovering devices...')
     const deviceById = new Map<string, DeviceInfo>()
     let residenceId = ''
-    let isComplete = true
+    // Why a device missing from this discovery might only be missing from
+    // Leviton's answer. Empty means every account and residence answered with
+    // a usable, non-empty list, which is the only time a missing device counts
+    // toward removing its accessory.
+    const incomplete: string[] = []
+    const residenceIds = new Set<string>()
 
     for (const permission of permissions) {
       const accountId = permission.residentialAccountId
       if (!accountId) {
+        // A permission on a single shared residence has no account. Its devices
+        // have never been read, so no cached accessory depends on it. One that
+        // names nothing at all is a malformed answer.
+        if (!permission.residenceId) {
+          incomplete.push('a residential permission named no account or residence')
+        }
         continue
       }
 
@@ -609,56 +639,91 @@ export class LevitonDecoraSmartPlatform {
       try {
         account = await this.client.getResidentialAccount(accountId, token, debugLog)
       } catch (err) {
-        isComplete = false
+        incomplete.push(`residential account ${accountId} did not load`)
         this.log.warn(`Failed to load residential account ${accountId}: ${sanitizeError(err)}`)
         continue
       }
 
       if (!account.id) {
-        this.log.debug(`Skipping residential account ${accountId}: missing account id`)
+        incomplete.push(`Leviton's answer for residential account ${accountId} had no account id`)
         continue
       }
 
-      const residenceIds = new Set<string>()
+      const accountResidences = new Set<string>()
       if (account.primaryResidenceId) {
-        residenceIds.add(account.primaryResidenceId)
+        accountResidences.add(String(account.primaryResidenceId))
       }
 
       try {
         const residences = await this.client.getResidences(account.id, token, debugLog)
-        for (const residence of residences) {
-          if (residence?.id) {
-            residenceIds.add(residence.id)
+        if (!Array.isArray(residences)) {
+          incomplete.push(`the residence list for account ${accountId} was not a list`)
+        } else if (residences.length === 0) {
+          incomplete.push(`the residence list for account ${accountId} was empty`)
+        } else {
+          const listed = new Set<string>()
+          for (const residence of residences) {
+            if (residence?.id) {
+              listed.add(String(residence.id))
+            } else {
+              incomplete.push(`the residence list for account ${accountId} had an entry with no id`)
+            }
+          }
+          if (account.primaryResidenceId && !listed.has(String(account.primaryResidenceId))) {
+            incomplete.push(`the residence list for account ${accountId} left out its primary residence`)
+          }
+          for (const id of listed) {
+            accountResidences.add(id)
           }
         }
       } catch (err) {
-        isComplete = false
+        incomplete.push(`the residence list for account ${accountId} did not load`)
         this.log.warn(
           `Could not list all residences for account ${accountId}: ${sanitizeError(err)}. Using known residence ids only.`,
         )
       }
 
-      if (residenceIds.size === 0) {
+      if (accountResidences.size === 0) {
+        incomplete.push(`account ${accountId} has no residences`)
         this.log.warn(`No residences found for account ${accountId}; skipping account`)
         continue
       }
-
-      for (const rid of residenceIds) {
-        try {
-          const residenceDevices = await this.client.getDevices(rid, token, debugLog)
-          for (const device of residenceDevices) {
-            if (device?.id) {
-              deviceById.set(device.id, device)
-            }
-          }
-          if (!residenceId) {
-            residenceId = rid
-          }
-        } catch (err) {
-          isComplete = false
-          this.log.warn(`Failed to load devices for residence ${rid}: ${sanitizeError(err)}`)
-        }
+      for (const id of accountResidences) {
+        residenceIds.add(id)
       }
+    }
+
+    for (const rid of residenceIds) {
+      try {
+        const residenceDevices = await this.client.getDevices(rid, token, debugLog)
+        if (!Array.isArray(residenceDevices)) {
+          incomplete.push(`the device list for residence ${rid} was not a list`)
+          continue
+        }
+        if (residenceDevices.length === 0) {
+          incomplete.push(`residence ${rid} has no devices in My Leviton (if you no longer use it, delete it in the My Leviton app)`)
+        }
+        for (const device of residenceDevices) {
+          // A deleted device can still be listed; it is treated as gone.
+          if (device?.deleted === true) {
+            continue
+          }
+          if (!device?.id || !device.serial) {
+            incomplete.push(`residence ${rid} listed a device with no id or serial`)
+            continue
+          }
+          deviceById.set(String(device.id), device)
+        }
+        if (!residenceId) {
+          residenceId = rid
+        }
+      } catch (err) {
+        incomplete.push(`the device list for residence ${rid} did not load`)
+        this.log.warn(`Failed to load devices for residence ${rid}: ${sanitizeError(err)}`)
+      }
+    }
+    for (const reason of incomplete) {
+      this.log.debug(`Discovery incomplete: ${reason}`)
     }
 
     const devices = Array.from(deviceById.values())
@@ -702,7 +767,7 @@ export class LevitonDecoraSmartPlatform {
       this.log.warn(`WebSocket unavailable: ${sanitizeError(err)}`)
     }
 
-    return { devices, loginResponse, residenceId, isComplete }
+    return { devices, loginResponse, residenceId, isComplete: incomplete.length === 0, incompleteReasons: incomplete }
   }
 
   /**
@@ -1258,60 +1323,128 @@ export class LevitonDecoraSmartPlatform {
    * Finds a cached accessory matching the given device by serial number
    * Uses case-insensitive comparison for robustness
    */
-  private findAccessoryByDevice(device: DeviceInfo): PlatformAccessory | undefined {
-    const deviceSerial = String(device.serial || '').trim().toUpperCase()
+  private findAccessoryByDevice(device: DeviceInfo, listedSerials: ReadonlySet<string> = new Set()): PlatformAccessory | undefined {
+    const deviceSerial = normalizeSerial(device.serial)
     if (!deviceSerial) {
       return undefined
     }
-    
-    return this.accessories.find(acc => {
-      const cachedSerial = String(acc.context?.device?.serial || '').trim().toUpperCase()
-      return cachedSerial === deviceSerial
-    })
+
+    const bySerial = this.accessories.find(acc => normalizeSerial(acc.context?.device?.serial) === deviceSerial)
+    if (bySerial) {
+      return bySerial
+    }
+    // Leviton kept the device's id but changed its serial. Reuse the cached
+    // accessory (and so its rooms and scenes) unless its own serial is still
+    // listed for another device.
+    return this.accessories.find(acc =>
+      !acc.context?.connectivity
+      && acc.context?.device !== undefined
+      && String(acc.context.device.id) === String(device.id)
+      && !listedSerials.has(normalizeSerial(acc.context.device.serial)),
+    )
   }
 
   /**
-   * Unregisters accessories whose device is no longer in the Leviton account.
+   * Handles cached accessories whose device was not in this discovery.
    *
-   * Without this the cached list only ever grows: a switch the user removes or
-   * replaces stays in HomeKit as a tile that never updates and whose taps fail.
-   *
-   * Only ever called with a complete, non-empty discovery result. A partial or
-   * empty response must not reach here, because treating it as authoritative
-   * would delete accessories that are merely temporarily missing — taking the
-   * user's rooms, scenes and automations with them.
+   * They are set up from the cache and kept. One is removed only when its
+   * device was missing from complete discoveries at least
+   * {@link MISSING_DEVICE_GRACE_MS} apart, at most
+   * {@link MAX_REMOVALS_PER_DISCOVERY} at a time, and not at all when
+   * `removeMissingDevices` is off. Removing an accessory also removes it from
+   * the user's rooms, scenes and automations, so a partial or wrong answer from
+   * Leviton must never cause one.
    *
    * @returns Number of accessories removed
    */
-  private removeOrphanedAccessories(devices: DeviceInfo[]): number {
-    const orphans = this.findUnlistedAccessories(devices)
-
-    for (const orphan of orphans) {
-      this.log.info(`Removing "${orphan.displayName}" — no longer in your My Leviton account`)
-      this.removeCachedAccessory(orphan)
+  private async handleUnlistedAccessories(devices: DeviceInfo[], isComplete: boolean, incompleteReasons: string[]): Promise<number> {
+    const unlisted = this.findUnlistedAccessories(devices)
+    if (unlisted.length === 0) {
+      return 0
     }
 
-    return orphans.length
+    if (!isComplete) {
+      const because = incompleteReasons.length > 0 ? incompleteReasons.join('; ') : 'part of your account did not load'
+      this.log.warn(
+        `Kept ${countOf(unlisted.length, 'cached accessory', 'cached accessories')} that ${unlisted.length === 1 ? 'is' : 'are'} not in Leviton's device list, because ${because}. Nothing is removed until a startup where every residence lists its devices. To remove an accessory now, use the Homebridge settings.`,
+      )
+      for (const accessory of unlisted) {
+        // A device that was already missing keeps its last state; any other
+        // one probably still exists, so its state is read and it is polled.
+        if (accessory.context.missingSince === undefined) {
+          this.unconfirmedDeviceIds.add(String(accessory.context.device?.id))
+        }
+        await this.setupService(accessory, accessory.context.missingSince === undefined)
+      }
+      return 0
+    }
+
+    const now = Date.now()
+    const removalOn = this.config.removeMissingDevices !== false
+    const due: PlatformAccessory[] = []
+    for (const accessory of unlisted) {
+      const missingSince = accessory.context.missingSince
+      // A mark from before this check existed, or far in the future, came from
+      // a wrong clock (a Raspberry Pi without a real-time clock can start with
+      // the wrong time). Start counting again from now.
+      const markIsValid = typeof missingSince === 'number'
+        && Number.isFinite(missingSince)
+        && missingSince >= MISSING_MARK_EARLIEST
+        && missingSince <= now + MISSING_DEVICE_GRACE_MS
+      if (!markIsValid) {
+        accessory.context.missingSince = now
+        this.api.updatePlatformAccessories([accessory])
+        this.log.info(removalOn
+          ? `"${accessory.displayName}" is no longer in your My Leviton account. It stays in HomeKit for now and is removed at a startup at least 24 hours from now if it is still missing.`
+          : `"${accessory.displayName}" is no longer in your My Leviton account. It stays in HomeKit because removeMissingDevices is off; remove it in the Homebridge settings if the device is gone.`)
+      } else if (now - (missingSince as number) >= MISSING_DEVICE_GRACE_MS) {
+        due.push(accessory)
+      }
+    }
+
+    let removing: PlatformAccessory[] = []
+    if (due.length > 0) {
+      const names = due.map(accessory => `"${accessory.displayName}"`).join(', ')
+      if (!removalOn) {
+        this.log.warn(
+          `${due.length} accessories have been missing from your My Leviton account for over 24 hours and were not removed, because removeMissingDevices is off: ${names}. Remove them in the Homebridge settings if the devices are gone.`,
+        )
+      } else if (due.length > MAX_REMOVALS_PER_DISCOVERY) {
+        this.log.warn(
+          `${due.length} accessories have been missing from your My Leviton account for over 24 hours, more than the ${MAX_REMOVALS_PER_DISCOVERY} the plugin removes at one startup, so none were removed: ${names}. Remove them in the Homebridge settings if the devices are gone.`,
+        )
+      } else {
+        removing = due
+      }
+    }
+
+    for (const accessory of removing) {
+      this.log.info(`Removing "${accessory.displayName}" — no longer in your My Leviton account`)
+      this.removeCachedAccessory(accessory)
+    }
+    for (const accessory of unlisted) {
+      if (!removing.includes(accessory)) {
+        await this.setupService(accessory, false)
+      }
+    }
+    return removing.length
   }
 
   /**
    * Cached device accessories whose serial is not in `devices`.
    */
   private findUnlistedAccessories(devices: DeviceInfo[]): PlatformAccessory[] {
-    const liveSerials = new Set(
-      devices
-        .map(device => String(device.serial || '').trim().toUpperCase())
-        .filter(serial => serial.length > 0),
-    )
+    const liveSerials = new Set(devices.map(device => normalizeSerial(device.serial)).filter(serial => serial.length > 0))
 
     return this.accessories.filter((accessory) => {
       // The connectivity sensor is synthesized by the plugin, not discovered.
       if (accessory.context?.connectivity) {
         return false
       }
-      const serial = String(accessory.context?.device?.serial || '').trim().toUpperCase()
+      const serial = normalizeSerial(accessory.context?.device?.serial)
       // An accessory with no serial cannot be matched against discovery, so it
-      // is left alone rather than deleted on a guess.
+      // is left alone rather than deleted on a guess. An accessory matched to a
+      // device by id already carries that device's new serial here.
       return serial.length > 0 && !liveSerials.has(serial)
     })
   }
@@ -1330,7 +1463,11 @@ export class LevitonDecoraSmartPlatform {
   /**
    * Sets up the appropriate service for a device
    */
-  private async setupService(accessory: PlatformAccessory): Promise<void> {
+  /**
+   * @param readStatus False for an accessory whose device is missing from the
+   *   account: its last HomeKit state is kept and Leviton is not asked.
+   */
+  private async setupService(accessory: PlatformAccessory, readStatus = true): Promise<void> {
     const device = accessory.context?.device
 
     if (!device) {
@@ -1347,26 +1484,29 @@ export class LevitonDecoraSmartPlatform {
     }
 
     if (FAN_MODELS.includes(model)) {
-      await this.setupFanService(accessory, device)
+      await this.setupFanService(accessory, device, readStatus)
     } else if (MOTION_DIMMER_MODELS.includes(model)) {
-      await this.setupMotionDimmerService(accessory, device)
+      await this.setupMotionDimmerService(accessory, device, readStatus)
     } else if (DIMMER_MODELS.includes(model)) {
-      await this.setupLightbulbService(accessory, device)
+      await this.setupLightbulbService(accessory, device, readStatus)
     } else if (OUTLET_MODELS.includes(model)) {
-      await this.setupBasicService(accessory, device, hap.Service.Outlet)
+      await this.setupBasicService(accessory, device, hap.Service.Outlet, readStatus)
     } else if (SWITCH_MODELS.includes(model)) {
-      await this.setupBasicService(accessory, device, hap.Service.Switch)
+      await this.setupBasicService(accessory, device, hap.Service.Switch, readStatus)
     } else {
       // Unknown model - treat as switch
       this.log.info(`Unknown device model '${model}' for ${device.name}, treating as switch`)
-      await this.setupBasicService(accessory, device, hap.Service.Switch)
+      await this.setupBasicService(accessory, device, hap.Service.Switch, readStatus)
     }
   }
 
   /**
    * Gets device status with error handling
    */
-  private async getStatus(device: DeviceInfo, fallbackStatus?: DeviceStatus): Promise<DeviceStatus> {
+  private async getStatus(device: DeviceInfo, fallbackStatus?: DeviceStatus, readStatus = true): Promise<DeviceStatus> {
+    if (!readStatus) {
+      return fallbackStatus ?? { power: POWER_OFF, brightness: 0, minLevel: 1, maxLevel: 100 }
+    }
     try {
       const status = await this.withTokenRetry(async () => {
         const token = await this.ensureValidToken()
@@ -1459,13 +1599,13 @@ export class LevitonDecoraSmartPlatform {
    * Sets up a lightbulb service
    * @returns The device status used for initialization (allows callers to reuse it)
    */
-  private async setupLightbulbService(accessory: PlatformAccessory, device: DeviceInfo): Promise<DeviceStatus> {
+  private async setupLightbulbService(accessory: PlatformAccessory, device: DeviceInfo, readStatus = true): Promise<DeviceStatus> {
     const serviceName = this.getHapDeviceName(device)
     const existingService = this.getServiceOfType(accessory, hap.Service.Lightbulb)
     const fallbackStatus = existingService
       ? this.getCurrentServiceStatus(existingService, hap.Characteristic.Brightness)
       : undefined
-    const status = await this.getStatus(device, fallbackStatus)
+    const status = await this.getStatus(device, fallbackStatus, readStatus)
     const service = existingService || accessory.addService(hap.Service.Lightbulb, serviceName)
     this.syncServiceName(service, serviceName)
 
@@ -1502,9 +1642,9 @@ export class LevitonDecoraSmartPlatform {
   /**
    * Sets up a motion dimmer service
    */
-  private async setupMotionDimmerService(accessory: PlatformAccessory, device: DeviceInfo): Promise<void> {
+  private async setupMotionDimmerService(accessory: PlatformAccessory, device: DeviceInfo, readStatus = true): Promise<void> {
     // Reuse the status returned by setupLightbulbService to avoid a second API call
-    const status = await this.setupLightbulbService(accessory, device)
+    const status = await this.setupLightbulbService(accessory, device, readStatus)
     const motionName = sanitizeHapName(`${device.name} Motion`, 'Motion Sensor')
     const motionService = accessory.getService(hap.Service.MotionSensor) ||
                           accessory.addService(hap.Service.MotionSensor, motionName)
@@ -1518,13 +1658,13 @@ export class LevitonDecoraSmartPlatform {
   /**
    * Sets up a fan service
    */
-  private async setupFanService(accessory: PlatformAccessory, device: DeviceInfo): Promise<void> {
+  private async setupFanService(accessory: PlatformAccessory, device: DeviceInfo, readStatus = true): Promise<void> {
     const serviceName = this.getHapDeviceName(device)
     const existingService = this.getServiceOfType(accessory, hap.Service.Fan)
     const fallbackStatus = existingService
       ? this.getCurrentServiceStatus(existingService, hap.Characteristic.RotationSpeed)
       : undefined
-    const status = await this.getStatus(device, fallbackStatus)
+    const status = await this.getStatus(device, fallbackStatus, readStatus)
     const service = existingService || accessory.addService(hap.Service.Fan, serviceName)
     this.syncServiceName(service, serviceName)
 
@@ -1558,13 +1698,14 @@ export class LevitonDecoraSmartPlatform {
     accessory: PlatformAccessory, 
     device: DeviceInfo, 
     ServiceType: ServiceRef,
+    readStatus = true,
   ): Promise<void> {
     const serviceName = this.getHapDeviceName(device)
     const existingService = this.getServiceOfType(accessory, ServiceType)
     const fallbackStatus = existingService
       ? this.getCurrentServiceStatus(existingService)
       : undefined
-    const status = await this.getStatus(device, fallbackStatus)
+    const status = await this.getStatus(device, fallbackStatus, readStatus)
     const service = existingService || accessory.addService(ServiceType, serviceName)
     this.syncServiceName(service, serviceName)
 
@@ -2064,7 +2205,11 @@ export class LevitonDecoraSmartPlatform {
       return
     }
 
+    // A device missing from the account is not polled: Leviton cannot answer
+    // for it, and an authorization error would make every poll sign in again.
     const pollTargets = this.accessories
+      .filter(accessory => accessory.context?.missingSince === undefined)
+      .filter(accessory => !this.unpolledDeviceIds.has(String(accessory.context?.device?.id)))
       .map(accessory => accessory.context?.device)
       .filter((device): device is DeviceInfo => Boolean(device?.id) && !isStatelessControllerModel(device?.model))
 
@@ -2084,6 +2229,16 @@ export class LevitonDecoraSmartPlatform {
         // On API failure, preserve current HomeKit state - don't update with fallback values
         pollFailed++
         this.log.debug(`Polling skipped for ${device.name}: ${sanitizeError(err)}`)
+        // A device that was not in the device list and that Leviton does not
+        // know (404) is not polled again until the next startup. A 401 or 403
+        // is not enough: it also comes from a failed or throttled sign-in.
+        const id = String(device.id)
+        const unknownToLeviton = err instanceof ApiResponseError && err.httpStatus === 404
+        if (unknownToLeviton && this.unconfirmedDeviceIds.has(id)) {
+          this.unconfirmedDeviceIds.delete(id)
+          this.unpolledDeviceIds.add(id)
+          this.log.info(`Stopped polling "${device.name}" until the next startup: it is not in Leviton's device list and Leviton does not know it`)
+        }
       }
     }
 

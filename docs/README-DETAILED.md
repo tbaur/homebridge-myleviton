@@ -63,6 +63,7 @@ Advanced documentation for power users, developers, and troubleshooting.
       "connectionTimeout": 10000,
       "excludedModels": [],
       "excludedSerials": [],
+      "removeMissingDevices": true,
       "structuredLogs": false,
       "connectivitySensor": false,
       "connectivitySensorName": "Leviton Cloud",
@@ -87,6 +88,7 @@ Advanced documentation for power users, developers, and troubleshooting.
 | `connectionTimeout` | number | `10000` | API/WebSocket timeout in ms (min 5000, max 60000) |
 | `excludedModels` | string[] | `[]` | Device model numbers to exclude |
 | `excludedSerials` | string[] | `[]` | Device serial numbers to exclude |
+| `removeMissingDevices` | boolean | `true` | Remove the HomeKit accessory of a device that is no longer in your My Leviton account. See step 5 under [How It Works](#how-it-works). |
 | `structuredLogs` | boolean | `false` | Output logs as JSON for log aggregation tools |
 | `connectivitySensor` | boolean | `false` | Expose a HomeKit contact sensor reporting Leviton cloud reachability |
 | `connectivitySensorName` | string | `"Leviton Cloud"` | Display name for the connectivity sensor |
@@ -168,9 +170,18 @@ Advanced documentation for power users, developers, and troubleshooting.
 
 1. Authenticates with the My Leviton API
 2. Loads **all** residential permissions and merges devices (deduped by id)
-3. For each permission: residential account → its primary residence plus every residence listed for the account → `iotSwitches`
+3. For each permission: residential account → its primary residence plus every residence listed for the account → `iotSwitches`. A residence shared with you directly (a permission with a residence and no account) is read too.
 4. Creates HomeKit accessories for supported, non-excluded devices. Button controllers (DW4BC) have no state to show, so they are skipped and any cached accessory for one is removed.
-5. Removes cached accessories whose device is no longer in the account. It does this only when every account, residence list and device list loaded. If any of them failed, the cached accessories are kept and set up from the cache, and the log says how many were kept.
+5. Handles cached accessories whose device is no longer in the account. Removing an accessory also removes it from its room, scenes and automations in Home, so the plugin is careful:
+   - The first time a device is missing, its accessory is kept, set up from the cache, and marked with the time. The log names it.
+   - At a later startup, if the device has been missing for at least 24 hours, the accessory is removed. If the device comes back first, the mark is cleared.
+   - At most 3 accessories are removed at one startup. If more are due, none are removed and the log names them, so a bad answer from Leviton cannot empty your home.
+   - Nothing is marked or removed unless every account, residence list and device list loaded and was well formed, every residence listed at least one device, every permission named an account or a residence, and each account's residence list included its primary residence. Otherwise the cached accessories are kept and set up from the cache, and the log says how many were kept and why. An account with a residence that has no devices therefore never removes accessories automatically; delete the empty residence in the My Leviton app, or remove accessories in the Homebridge settings.
+   - An accessory that is marked missing keeps its last state in HomeKit and is not polled.
+   - An accessory kept because the discovery was incomplete is still polled. If Leviton does not know the device (its read answers 404), polling it stops until the next startup.
+   - A device whose serial changed but whose id did not keeps its accessory, so its rooms and scenes stay.
+   - A device that Leviton marks `deleted` counts as missing.
+   - With `removeMissingDevices` set to `false`, nothing is ever removed; the log names accessories that have been missing for over 24 hours so you can remove them yourself.
 6. Subscribes WebSocket only to controllable (non-excluded, non-stateless) devices
 7. Persists device data for faster subsequent startups
 
