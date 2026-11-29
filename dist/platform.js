@@ -170,6 +170,7 @@ const WRITE_COALESCE_MS = 50;
 const NOT_SIGNED_IN_MESSAGE = 'not signed in to My Leviton yet';
 /** Abort reason when a newer HomeKit command replaces an in-flight write. */
 const WRITE_SUPERSEDED_MESSAGE = 'Write superseded by a newer HomeKit command';
+const WRITE_CONFIRMED_MESSAGE = 'Leviton already reported the requested state';
 const REPLACED_WRITE_TIMEOUT_MESSAGE = 'A newer HomeKit command for this device did not finish in time';
 // Removing an accessory also removes it from its room, scenes and automations
 // in Home, so a device must be missing from complete discoveries at least this
@@ -246,6 +247,24 @@ function removeLegacyStateFile(api, log) {
             log(`Could not remove the old device state file ${path.basename(target)}: ${reason}`);
         }
     }
+}
+/**
+ * True when a device report shows everything a write asked for. A level sent
+ * without power turns the light on, so only a report that says ON confirms it.
+ */
+function reportShowsWrite(report, target) {
+    if (target.power !== undefined && report.power !== target.power) {
+        return false;
+    }
+    if (target.brightness !== undefined) {
+        if (report.brightness !== target.brightness) {
+            return false;
+        }
+        if (target.power === undefined && report.power !== POWER_ON) {
+            return false;
+        }
+    }
+    return target.power !== undefined || target.brightness !== undefined;
 }
 let hap;
 /**
@@ -837,6 +856,7 @@ class LevitonDecoraSmartPlatform {
         const deviceId = String(payload.id);
         const receivedAt = Date.now();
         this.recordTrustedState(deviceId, payload);
+        this.runningWrites.get(deviceId)?.confirmIfShown?.(payload, receivedAt);
         const source = this.classifyPush(deviceId, payload, receivedAt);
         const delivery = payload.lastUpdated === undefined ? undefined : receivedAt - payload.lastUpdated;
         const timing = delivery !== undefined && delivery >= 0 && delivery <= MAX_DELIVERY_MS
@@ -1855,11 +1875,27 @@ class LevitonDecoraSmartPlatform {
         };
         const isCurrent = () => this.writeGeneration.get(String(device.id)) === generation;
         const startTime = Date.now();
+        // Leviton may apply a change and report it on the WebSocket while its
+        // answer to the request is lost or late. An update that shows the
+        // requested state, and that arrives after the request was first sent,
+        // ends the write as done. Nothing counts before anything was sent, and a
+        // status read never counts: it can lag the switch by seconds.
+        let sentAt;
+        let confirmedByReport = false;
+        const confirmed = new Promise(resolve => {
+            running.confirmIfShown = (report, reportedAt) => {
+                if (sentAt !== undefined && reportedAt >= sentAt && reportShowsWrite(report, state)) {
+                    confirmedByReport = true;
+                    resolve();
+                }
+            };
+        });
         this.pruneRecentHomeKitCommands();
         this.diagnostics.command();
         let writeController;
         try {
             await this.withinWriteBudget(signal => this.waitForFirstSignIn(signal).then(() => this.withTokenRetry(async (token) => {
+                sentAt ??= Date.now();
                 await this.client.setDeviceState(device.id, token, state, {
                     signal,
                     canRetry: isCurrent,
@@ -1870,9 +1906,12 @@ class LevitonDecoraSmartPlatform {
                 writeController = controller;
                 this.activeWriteAbort.set(key, controller);
                 this.activeWriteStates.set(key, state);
-            });
+            }, confirmed);
             const latency = Date.now() - startTime;
-            this.noteDeviceRequestSucceeded();
+            // Only an answered request shows that REST works.
+            if (!confirmedByReport) {
+                this.noteDeviceRequestSucceeded();
+            }
             // Leviton confirmed it, so a status read that disagrees soon after is stale.
             // A level sent without power turns the light on.
             this.recordTrustedState(String(device.id), {
@@ -1880,7 +1919,8 @@ class LevitonDecoraSmartPlatform {
                 power: state.power ?? (state.brightness !== undefined && state.brightness > 0 ? POWER_ON : undefined),
             });
             this.failedWriteTargets.delete(key);
-            this.log.info(`${device.name}: ${label} (HomeKit | Round trip: ${latency}ms)`, {
+            const timing = confirmedByReport ? `Confirmed by Leviton after ${latency}ms` : `Round trip: ${latency}ms`;
+            this.log.info(`${device.name}: ${label} (HomeKit | ${timing})`, {
                 deviceId: device.id,
                 operation,
                 duration: latency,
@@ -1910,6 +1950,7 @@ class LevitonDecoraSmartPlatform {
             this.scheduleWriteFailureRecheck(device);
         }
         finally {
+            running.confirmIfShown = undefined;
             if (writeController && this.activeWriteAbort.get(key) === writeController) {
                 this.activeWriteAbort.delete(key);
                 this.activeWriteStates.delete(key);
@@ -1991,7 +2032,7 @@ class LevitonDecoraSmartPlatform {
      * even while its request waits to retry, so it is answered before the newer
      * write and HomeKit keeps the newer value.
      */
-    async withinWriteBudget(operation, register) {
+    async withinWriteBudget(operation, register, confirmed) {
         const controller = new AbortController();
         register?.(controller);
         const budgetError = new errors_1.TimeoutError(WRITE_BUDGET_MS);
@@ -2014,12 +2055,21 @@ class LevitonDecoraSmartPlatform {
         // The losing side of the race still settles later; keep that from surfacing
         // as an unhandled rejection.
         pending.catch(() => { });
+        let confirmedFirst = false;
+        const races = [pending, deadline, cancelled];
+        if (confirmed) {
+            races.push(confirmed.then(() => { confirmedFirst = true; }));
+        }
         try {
-            await Promise.race([pending, deadline, cancelled]);
+            await Promise.race(races);
         }
         finally {
             clearTimeout(timer);
             controller.signal.removeEventListener('abort', onAbort);
+            // Leviton already reported the requested state: stop the request and its retries.
+            if (confirmedFirst && !controller.signal.aborted) {
+                controller.abort(new Error(WRITE_CONFIRMED_MESSAGE));
+            }
         }
     }
     /**

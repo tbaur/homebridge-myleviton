@@ -3142,6 +3142,66 @@ describe('Write budget, failed-write re-read, and reconnect resync', () => {
     await pending
   }
 
+  describe('a tap that Leviton confirms on the WebSocket', () => {
+    type Reports = { handleWebSocketUpdate: (payload: Record<string, unknown>) => void; fetchAndApplyDeviceStatus: (d: typeof device) => Promise<void> }
+    const reports = (): Reports => internals as unknown as Reports
+    let sentSignal: AbortSignal | undefined
+
+    beforeEach(() => {
+      sentSignal = undefined
+      // Every attempt gets no answer until it is cancelled.
+      mocks.mockClient.setDeviceState.mockImplementation((_id: string, _token: string, _state: unknown, options: { signal: AbortSignal }) => {
+        sentSignal = options.signal
+        return new Promise((_resolve, reject) => {
+          options.signal.addEventListener('abort', () => {
+            const reason: unknown = options.signal.reason
+            reject(reason instanceof Error ? reason : new Error('aborted'))
+          })
+        })
+      })
+    })
+
+    it('ends the tap as done on a matching update, and cancels the request', async () => {
+      const callback = jest.fn()
+      const tap = internals.createPowerSetter(device)(true, callback)
+      await jest.advanceTimersByTimeAsync(WRITE_COALESCE_MS)
+      expect(mocks.mockClient.setDeviceState).toHaveBeenCalledTimes(1)
+
+      reports().handleWebSocketUpdate({ id: device.id, power: 'ON' })
+      await jest.advanceTimersByTimeAsync(0)
+      await tap
+
+      expect(callback).toHaveBeenCalledWith()
+      expect(sentSignal?.aborted).toBe(true)
+      expect(String((sentSignal?.reason as Error | undefined)?.message)).toContain('already reported')
+    })
+
+    it('does not end the tap on a status read, even one requested after the tap was sent', async () => {
+      mocks.mockClient.getDeviceStatus.mockResolvedValue({ power: 'ON', brightness: 50 })
+      const callback = jest.fn()
+      const tap = internals.createPowerSetter(device)(true, callback)
+      await jest.advanceTimersByTimeAsync(WRITE_COALESCE_MS)
+
+      await reports().fetchAndApplyDeviceStatus(device)
+      await jest.advanceTimersByTimeAsync(WRITE_BUDGET_MS)
+      await tap
+
+      expect(callback).toHaveBeenCalledWith(expect.any(Error))
+    })
+
+    it('does not end a level-only tap on an update that does not say the light is on', async () => {
+      const callback = jest.fn()
+      const tap = internals.createLevelSetter(device)(40, callback)
+      await jest.advanceTimersByTimeAsync(WRITE_COALESCE_MS)
+
+      reports().handleWebSocketUpdate({ id: device.id, brightness: 40 })
+      await jest.advanceTimersByTimeAsync(WRITE_BUDGET_MS)
+      await tap
+
+      expect(callback).toHaveBeenCalledWith(expect.any(Error))
+    })
+  })
+
   describe('a write replaced by a newer one', () => {
     interface RunningWrite { replaced: Array<(err?: Error) => void>; replacedBy?: RunningWrite; outcome?: { error?: Error } }
     const passOutcomeOn = (from: RunningWrite, settles: Array<(err?: Error) => void>): void =>
