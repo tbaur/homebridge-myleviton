@@ -2680,6 +2680,55 @@ describe('Latency logging', () => {
     })
   })
 
+  describe('guards', () => {
+    it('signs in again when Leviton refuses the token on the reachability check', async () => {
+      const { mockLog, mockAPI, mockClient } = setupMocks()
+      const { AuthenticationError } = jest.requireActual<typeof import('../../src/errors')>('../../src/errors')
+      // No devices to poll, so each poll only checks that Leviton can be reached.
+      const platform = new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
+      try {
+        await mockAPI.emit('didFinishLaunching')
+        const internals = platform as unknown as { pollDevices: () => Promise<void> }
+        mockClient.login.mockClear()
+        mockClient.getResidentialPermissions.mockClear()
+        mockClient.getResidentialPermissions.mockRejectedValueOnce(new AuthenticationError('Unauthorized'))
+
+        await internals.pollDevices()
+
+        expect(mockClient.login).toHaveBeenCalledTimes(1)
+        expect(mockClient.getResidentialPermissions).toHaveBeenCalledTimes(2)
+
+        // Refused again, even with the new token: later polls do not sign in each time.
+        mockClient.getResidentialPermissions.mockRejectedValue(new AuthenticationError('Unauthorized'))
+        await internals.pollDevices()
+        await internals.pollDevices()
+        await internals.pollDevices()
+        expect(mockClient.login).toHaveBeenCalledTimes(2)
+      } finally {
+        await mockAPI.emit('shutdown')
+      }
+    })
+
+    it('starts no WebSocket or polling when Homebridge shuts down during discovery', async () => {
+      const { mockLog, mockAPI, mockClient } = setupMocks()
+      const { createWebSocket } = require('../../src/api/websocket')
+      let listDevices: (devices: unknown[]) => void = () => {}
+      mockClient.getDevices.mockReturnValueOnce(new Promise(resolve => { listDevices = resolve }))
+      const platform = new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
+      const internals = platform as unknown as { pollingInterval: ReturnType<typeof setInterval> | null }
+      createWebSocket.mockClear()
+
+      const launching = mockAPI.emit('didFinishLaunching')
+      await waitForCalls(mockClient.getDevices, 1)
+      await mockAPI.emit('shutdown')
+      listDevices([{ id: 'dev-1', name: 'Zone One', model: 'DW6HD', serial: 'SERIAL-0001', power: 'ON', brightness: 50 }])
+      await launching
+
+      expect(createWebSocket).not.toHaveBeenCalled()
+      expect(internals.pollingInterval).toBeNull()
+    })
+  })
+
   describe('a sign-in that fails without a password answer', () => {
     it('fails requests at once and signs in again after 15 seconds, then 30, up to 5 minutes', async () => {
       jest.useFakeTimers()

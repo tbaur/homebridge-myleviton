@@ -568,6 +568,18 @@ describe('platform against the fake Leviton server', () => {
       expect(names()).toEqual(['Zone One', 'Zone Two'])
     })
 
+    it('treats a device listed with a blank serial as incomplete, not as a new accessory', async () => {
+      await startPlatform()
+      const uuid = accessoryNamed('Zone Two').UUID
+      fake.devices.get(1002)!.serial = '   '
+
+      await restart()
+
+      expect(names()).toEqual(['Zone One', 'Zone Two'])
+      expect(accessoryNamed('Zone Two').UUID).toBe(uuid)
+      expect(accessoryNamed('Zone Two').context.missingSince).toBeUndefined()
+    })
+
     it('keeps a mark, and reads nothing, during an incomplete discovery', async () => {
       await startPlatform()
       fake.devices.delete(1002)

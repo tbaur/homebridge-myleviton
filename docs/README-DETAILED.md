@@ -181,7 +181,8 @@ Homebridge shows cached accessories in Home before the plugin has signed in. Eac
    - At most 3 accessories are removed at one startup. If more are due, none are removed and the log names them, so a bad answer from Leviton cannot empty your home.
    - Nothing is marked or removed unless every account, residence list and device list loaded and was well formed, every residence listed at least one device, every permission named an account or a residence, and each account's residence list included its primary residence. Otherwise the cached accessories are kept and set up from the cache, and the log says how many were kept and why. An account with a residence that has no devices therefore never removes accessories automatically; delete the empty residence in the My Leviton app, or remove accessories in the Homebridge settings.
    - An accessory that is marked missing keeps its last state in HomeKit and is not polled.
-   - An accessory kept because the discovery was incomplete is still polled. If Leviton does not know the device (its read answers 404), polling it stops until the next startup.
+   - An accessory kept because the discovery was incomplete is still polled, and keeps its cached state until a poll reads it. If Leviton does not know the device (its read answers 404), polling it stops until the next startup.
+   - A device listed without an id or serial (including a serial of only spaces) makes the discovery incomplete; it never becomes a new accessory.
    - A device whose serial changed but whose id did not keeps its accessory, so its rooms and scenes stay.
    - A device that Leviton marks `deleted` counts as missing.
    - With `removeMissingDevices` set to `false`, nothing is ever removed; the log names accessories that have been missing for over 24 hours so you can remove them yourself.
