@@ -131,7 +131,7 @@
         "minimum": 0,
         "maximum": 3600,
         "placeholder": 0,
-        "description": "Seconds between diagnostics health heartbeats logged to Homebridge (logs/JSON only — not exposed in HomeKit). Set to 0 to disable, or 30–3600 to enable (values 1–29 are rejected at runtime). Pairs well with Structured Logging."
+        "description": "Seconds between diagnostics health heartbeats logged to Homebridge (logs/JSON only — not exposed in HomeKit). Set to 0 to disable, or 30–3600 to enable (a value from 1 to 29 is raised to 30). Pairs well with Structured Logging."
       },
       "pagerdutySignals": {
         "title": "Send Signals to PagerDuty",

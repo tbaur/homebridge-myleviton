@@ -56,7 +56,7 @@ Advanced documentation for power users, developers, and troubleshooting.
     {
       "platform": "MyLevitonDecoraSmart",
       "name": "My Leviton",
-      "email": "your@email.com",
+      "email": "user@example.com",
       "password": "yourpassword",
       "loglevel": "info",
       "pollInterval": 30,
@@ -79,7 +79,7 @@ Advanced documentation for power users, developers, and troubleshooting.
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
 | `platform` | string | — | **Required.** Must be `"MyLevitonDecoraSmart"` |
-| `name` | string | `"My Leviton"` | **Required.** Plugin instance name shown in Homebridge logs |
+| `name` | string | `"My Leviton"` | **Required.** Plugin instance name shown in Homebridge logs. The settings page fills it in; a hand-written `config.json` must include it, or the plugin does not start. |
 | `email` | string | — | **Required.** My Leviton account email |
 | `password` | string | — | **Required** unless `MYLEVITON_PASSWORD` is set. A value entered here is stored in `config.json`. The environment variable is used in memory only and is not written back into that file. |
 | `loglevel` | string | `"info"` | Logging verbosity: `debug`, `info`, `warn`, `error` |
@@ -100,7 +100,8 @@ Advanced documentation for power users, developers, and troubleshooting.
 ```json
 {
   "platform": "MyLevitonDecoraSmart",
-  "email": "your@email.com",
+  "name": "My Leviton",
+  "email": "user@example.com",
   "password": "yourpassword",
   "excludedModels": ["DW15P"],
   "excludedSerials": ["ABC123456"]
@@ -152,8 +153,8 @@ Advanced documentation for power users, developers, and troubleshooting.
 
 | Model | Name | HomeKit Features |
 |-------|------|------------------|
-| DW4SF | Decora Smart Fan Controller | On/Off, Speed (25/50/75/100%) |
-| D24SF | Decora Smart Fan Controller (2nd Gen) | On/Off, Speed (25/50/75/100%) |
+| DW4SF | Decora Smart Fan Controller | On/Off, continuous speed (0–100%) |
+| D24SF | Decora Smart Fan Controller (2nd Gen) | On/Off, continuous speed (0–100%) |
 
 ---
 
@@ -277,7 +278,8 @@ It pairs naturally with `structuredLogs: true`, which renders each report as a J
 ```json
 {
   "platform": "MyLevitonDecoraSmart",
-  "email": "your@email.com",
+  "name": "My Leviton",
+  "email": "user@example.com",
   "password": "yourpassword",
   "structuredLogs": true,
   "diagnosticsInterval": 300
@@ -368,6 +370,7 @@ Enable verbose logging:
 ```json
 {
   "platform": "MyLevitonDecoraSmart",
+  "name": "My Leviton",
   "email": "...",
   "password": "...",
   "loglevel": "debug"
@@ -402,7 +405,7 @@ While Leviton rejects the email and password, sign-in is tried again after 1 min
 
 1. Double-check email and password
 2. Try logging out/in on My Leviton app
-3. Check for special characters in password (try URL encoding)
+3. Enter the password exactly as you type it in the My Leviton app. Do not URL-encode special characters: the plugin sends the password as typed.
 4. Ensure no MFA/2FA is enabled on account
 
 #### "WebSocket disconnected"

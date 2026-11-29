@@ -56,7 +56,8 @@ export interface LevitonConfig extends PlatformConfig {
   pagerdutySignals?: boolean
   /**
    * Diagnostics heartbeat interval in seconds. `0` (default) disables the
-   * diagnostics subsystem entirely. Any other value must be between 30 and 3600.
+   * diagnostics subsystem entirely. Otherwise it is 30 to 3600; a value from 1 to 29
+   * is raised to 30.
    * Diagnostics are logs/JSON only and never surfaced in HomeKit.
    */
   diagnosticsInterval?: number

@@ -64,7 +64,7 @@ Add to your Homebridge config:
     {
       "platform": "MyLevitonDecoraSmart",
       "name": "My Leviton",
-      "email": "your@email.com",
+      "email": "user@example.com",
       "password": "yourpassword"
     }
   ]
@@ -87,7 +87,7 @@ Your devices will appear in the Home app automatically.
 
 ## Configuration Options
 
-`name` is required by Homebridge UI and identifies this plugin instance in logs (defaults to "My Leviton").
+`name` is required and identifies this plugin instance in logs. The settings page fills in "My Leviton"; a hand-written `config.json` must include `name`, or the plugin does not start.
 
 | Option | Required | Description |
 |--------|:--------:|-------------|
