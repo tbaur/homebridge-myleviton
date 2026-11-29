@@ -57,7 +57,7 @@ This document is a **point-in-time assessment** after a distinguished/principal-
 |------|--------|-------|
 | **Leveled / Structured Logs** | ✅ | Plain-text lines stay human-readable; structured JSON context is emitted only when `structuredLogs` is enabled |
 | **Diagnostics** | ✅ | A missing WebSocket does not report a false `webSocketDown`; health rollup documented |
-| **Config Schema ↔ Validators** | ✅ | `diagnosticsInterval` 1–29 documented as runtime-rejected; deprecated `pollingInterval` in schema |
+| **Config Schema ↔ Validators** | ✅ | `diagnosticsInterval` 1–29 raised to 30, as documented; deprecated `pollingInterval` in schema |
 | **Status Endpoints** | ✅ | `client.getStatus()`, `ws.getStatus()`, `persistence.getStats()` |
 | **Integration Smoke Tests** | ✅ | `tests/integration/smoke.test.ts` (no live API) |
 
