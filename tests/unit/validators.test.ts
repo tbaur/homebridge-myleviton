@@ -6,6 +6,7 @@
  */
 
 import {
+  readDeviceState,
   validateEmail,
   validatePassword,
   validateDeviceId,
@@ -151,6 +152,31 @@ describe('validateBrightness', () => {
     expect(() => validateBrightness(NaN)).toThrow(ValidationError)
     expect(() => validateBrightness(Infinity)).toThrow(ValidationError)
     expect(() => validateBrightness('50' as unknown as number)).toThrow(ValidationError)
+  })
+})
+
+describe('readDeviceState', () => {
+  it('keeps valid power, levels and motion', () => {
+    expect(readDeviceState({ power: 'ON', brightness: 0, minLevel: 1, maxLevel: 100, occupancy: true, motion: false })).toEqual({
+      state: { power: 'ON', brightness: 0, minLevel: 1, maxLevel: 100, occupancy: true, motion: false },
+      invalid: [],
+    })
+  })
+
+  it('drops and names values that are present but not valid', () => {
+    expect(readDeviceState({ power: 'on', brightness: 'bright', minLevel: Number.NaN, maxLevel: 80 })).toEqual({
+      state: { maxLevel: 80 },
+      invalid: ['power', 'brightness', 'minLevel'],
+    })
+  })
+
+  it('treats a missing or null value as absent, not invalid', () => {
+    expect(readDeviceState({ brightness: null })).toEqual({ state: {}, invalid: [] })
+  })
+
+  it('rejects an answer that is not an object', () => {
+    expect(readDeviceState('ON')).toEqual({ state: {}, invalid: ['status'] })
+    expect(readDeviceState(null)).toEqual({ state: {}, invalid: ['status'] })
   })
 })
 

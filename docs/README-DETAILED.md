@@ -194,7 +194,7 @@ Homebridge shows cached accessories in Home before the plugin has signed in. Eac
 3. Instantly updates HomeKit when device state changes
 4. Auto-reconnects with exponential backoff on disconnect
 5. Polling runs continuously as a safety net (also refreshing motion/occupancy): every `connectedPollInterval` seconds (default 120) while the WebSocket is connected, and every `pollInterval` seconds (default 30) while it is down. After a reconnect, every device is read once right away.
-6. Leviton's REST API can return a device's old state for about 30 seconds after a change at the switch or in the app. For 60 seconds after a WebSocket update, a status read that disagrees with that update is dropped, so a stale read cannot undo the change. With `loglevel: debug`, each dropped read logs `Ignored status read for …`.
+6. Leviton's single-device status read can return a device's old state for about 30 seconds after a change, with a timestamp that does not show it. For 60 seconds after a WebSocket update or a HomeKit write that Leviton confirmed, a status read that disagrees with it is dropped, so a stale read cannot undo the change; the device is read once more just after those 60 seconds, so a real change whose WebSocket update was missed shows at most about a minute late. A read for a device with a HomeKit write still running is dropped too, a read after a failed write is accepted when it shows what the write asked for, and a power or level that is not valid is never applied. With `loglevel: debug`, each dropped read logs `Ignored status read for …`.
 7. Each close line says how long the connection lasted, for example `WebSocket closed: 1006 (connection dropped) after 3h 12m`. Each connection looks up every address of `my.leviton.com`. If Leviton's load balancer addresses differ from the last connection, the plugin logs `Load balancer addresses changed: 203.0.113.21, 203.0.113.22 (was 203.0.113.10, 203.0.113.11)` and connects to the new addresses. With `loglevel: debug`, each connection also logs `WebSocket server: <address> (DNS: <addresses>)`.
 
 ### Change Log Lines
@@ -242,7 +242,7 @@ When `connectivitySensor` is enabled, the plugin publishes a dedicated HomeKit c
 - **Contact detected** = the plugin can reach the Leviton cloud
 - **Contact not detected** = connectivity is currently lost (also reflected via `StatusFault`)
 
-State is driven by two signals combined with **OR** logic: the WebSocket connection callback (immediate, on authenticate/disconnect) and the polling loop, which doubles as a REST reachability heartbeat each cycle. The sensor reports **online** when either push or REST succeeded recently (within two poll intervals). This means a brief WebSocket flap does not mark the cloud offline while REST polling still works. Transitions are logged (`connectivity lost` / `connectivity restored`) so you can alert or build Home automations on loss of connectivity. Disabling the option removes the sensor on the next restart.
+State is driven by two signals combined with **OR** logic: the WebSocket connection callback (immediate, on authenticate/disconnect) and the polling loop, which doubles as a REST reachability heartbeat each cycle. The sensor reports **online** when the WebSocket is connected or a request that read or controlled a device succeeded recently: within twice the connected poll interval, at most 4 minutes (the default), and never less than two polls while the WebSocket is down. A sign-in alone does not count. This means a brief WebSocket drop and reconnect does not flip the sensor, and a real outage turns it offline within about 4 minutes. Transitions are logged (`connectivity lost` / `connectivity restored`) so you can alert or build Home automations on loss of connectivity. Disabling the option removes the sensor on the next restart.
 
 ### PagerDuty Signals (optional)
 
@@ -256,7 +256,7 @@ Each condition below then opens a PagerDuty alert while it is present, and resol
 
 | Signal | Severity | Active when |
 | --- | --- | --- |
-| `cloud-offline` | critical | The plugin has not reached the Leviton cloud, by WebSocket or by polling, for 5 minutes |
+| `cloud-offline` | critical | The connectivity check has reported the Leviton cloud unreachable for 5 minutes. With default settings the check reports it about 4 minutes after the last successful device request, so a page comes about 9 minutes into an outage |
 | `auth-failed` | critical | Leviton rejected the sign-in or account access, at startup or on a token refresh |
 
 How the signals behave:

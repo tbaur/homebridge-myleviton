@@ -44,6 +44,9 @@ export declare class LevitonDecoraSmartPlatform {
     private writeGeneration;
     private activeWriteAbort;
     private runningWrites;
+    private readonly activeWriteStates;
+    private readonly failedWriteTargets;
+    private readonly trustExpiryReads;
     private writeRecheckTimers;
     private lastPushes;
     private lastPollCycleStartedAt;
@@ -90,6 +93,12 @@ export declare class LevitonDecoraSmartPlatform {
      * Discovers devices from Leviton API
      */
     private discoverDevices;
+    /**
+     * Records the latest known state of a device (from a WebSocket update or a
+     * confirmed HomeKit write). For {@link PUSH_TRUST_WINDOW_MS} afterwards, a
+     * status read that disagrees with it is treated as stale.
+     */
+    private recordTrustedState;
     /**
      * Handles WebSocket update messages
      */
@@ -256,6 +265,8 @@ export declare class LevitonDecoraSmartPlatform {
      * Gets device status with error handling
      */
     private getStatus;
+    /** The last known state when a status read failed or had nothing usable. */
+    private statusFallback;
     /**
      * Captures the current HomeKit state before reconfiguring a cached accessory.
      */
@@ -402,6 +413,13 @@ export declare class LevitonDecoraSmartPlatform {
      */
     private isStaleStatus;
     /**
+     * Reads the device once more just after its trust window ends. A read that
+     * disagreed inside the window might have been a real change whose push was
+     * missed; this read shows it at most about a minute late, whatever the poll
+     * interval is.
+     */
+    private scheduleTrustExpiryRead;
+    /**
      * Polls all devices for updates
      *
      * This is a fallback mechanism when WebSocket updates are unavailable.
@@ -413,9 +431,20 @@ export declare class LevitonDecoraSmartPlatform {
     private pollDevices;
     /**
      * Combines WebSocket push and REST poll signals for the connectivity sensor.
-     * Online when WS is connected or a poll succeeded within two poll intervals.
+     * Online when the WebSocket is connected or a device request succeeded
+     * within {@link reachabilityWindowMs}.
      */
     private recomputeCloudConnectivity;
+    /**
+     * How long one successful device request keeps the cloud counted as
+     * reachable. A WebSocket drop switches polling to the short interval at once,
+     * so a window based on that alone would flip the sensor offline and back on
+     * almost every brief reconnect. It is capped so a real outage still shows
+     * within minutes, but never shorter than two polls while the WebSocket is down.
+     */
+    private reachabilityWindowMs;
+    /** Records that a request reading or controlling a device succeeded. */
+    private noteDeviceRequestSucceeded;
     /**
      * Proves REST reachability when there are no device poll targets (e.g. all
      * excluded, zero devices, connectivity-only). Keeps the optional connectivity

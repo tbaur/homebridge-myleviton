@@ -175,6 +175,50 @@ export function clampLevel(value: unknown, min: number, max: number): number {
   return Math.min(max, Math.max(min, value))
 }
 
+/** Device state read from a Leviton status answer, with only the values that are valid. */
+export interface DeviceStateRead {
+  power?: PowerState
+  brightness?: number
+  minLevel?: number
+  maxLevel?: number
+  occupancy?: boolean
+  motion?: boolean
+}
+
+/**
+ * Reads the state fields of a Leviton status answer (REST), keeping only
+ * well-formed values, as the WebSocket path does for pushes. `invalid` names
+ * the fields that were present but not usable.
+ */
+export function readDeviceState(raw: unknown): { state: DeviceStateRead; invalid: string[] } {
+  const state: DeviceStateRead = {}
+  const invalid: string[] = []
+  if (typeof raw !== 'object' || raw === null) {
+    return { state, invalid: ['status'] }
+  }
+  const record = raw as Record<string, unknown>
+  if (record.power === 'ON' || record.power === 'OFF') {
+    state.power = record.power
+  } else if (record.power !== undefined) {
+    invalid.push('power')
+  }
+  for (const field of ['brightness', 'minLevel', 'maxLevel'] as const) {
+    const value = record[field]
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      state[field] = value
+    } else if (value !== undefined && value !== null) {
+      invalid.push(field)
+    }
+  }
+  for (const field of ['occupancy', 'motion'] as const) {
+    const value = record[field]
+    if (typeof value === 'boolean') {
+      state[field] = value
+    }
+  }
+  return { state, invalid }
+}
+
 /**
  * Parse a Leviton ISO timestamp such as `lastUpdated` into epoch milliseconds.
  * Anything that is not a string holding a valid date returns `undefined`.

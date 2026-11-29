@@ -73,7 +73,7 @@ The `ws` library surfaces the failed handshake as an `error` event; the plugin l
 
 - A few 502s per day, each followed by `WebSocket authenticated and ready`
 - Devices remain controllable in Home (maybe a few seconds slower without push)
-- Optional connectivity sensor (if enabled) closes again within a poll window
+- Optional connectivity sensor (if enabled) stays closed through brief reconnects
 
 ### When to follow up
 

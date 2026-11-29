@@ -1176,7 +1176,8 @@ describe('LevitonDecoraSmartPlatform', () => {
       await mockAPI.emit('didFinishLaunching')
 
       const internals = platform as unknown as { lastRestReachabilityAt: number | null }
-      internals.lastRestReachabilityAt = Date.now() - 120_000
+      // Older than twice the connected poll interval (2 x 120 s).
+      internals.lastRestReachabilityAt = Date.now() - 300_000
 
       const wsConfig = createWebSocket.mock.calls[createWebSocket.mock.calls.length - 1][4]
       wsConfig.onConnectionChange(false)
@@ -1185,6 +1186,36 @@ describe('LevitonDecoraSmartPlatform', () => {
       // receives both the contact-state and status-fault updates.
       expect(contactService.getCharacteristic().updateValue).toHaveBeenCalledWith(1)
       expect(mockLog).toHaveBeenCalledWith(expect.stringContaining('connectivity lost'))
+    })
+
+    it('keeps the sensor online when the WebSocket drops shortly after a REST success', async () => {
+      const { createWebSocket } = require('../../src/api/websocket')
+      const contactService = mockService('Leviton Cloud')
+      const infoService = mockService('info')
+      mockAPI.platformAccessory.mockImplementation((name: string, uuid: string) => ({
+        displayName: name,
+        UUID: uuid,
+        context: {},
+        getService: jest.fn((svc: string) => (svc === 'AccessoryInformation' ? infoService : null)),
+        addService: jest.fn().mockReturnValue(contactService),
+      }))
+
+      oneDevice()
+      const config = { ...validConfig, connectivitySensor: true }
+      const platform = new LevitonDecoraSmartPlatform(mockLog, config, mockAPI)
+      await mockAPI.emit('didFinishLaunching')
+
+      const internals = platform as unknown as { lastRestReachabilityAt: number | null }
+      // Within twice the connected poll interval, as after a normal 120 s poll.
+      internals.lastRestReachabilityAt = Date.now() - 120_000
+
+      const wsConfig = createWebSocket.mock.calls[createWebSocket.mock.calls.length - 1][4]
+      wsConfig.onConnectionChange(false)
+
+      // CONTACT_NOT_DETECTED (1) is "offline"; same shared mock characteristic
+      // receives both the contact-state and status-fault updates.
+      expect(contactService.getCharacteristic().updateValue).not.toHaveBeenCalledWith(1)
+      expect(mockLog).not.toHaveBeenCalledWith(expect.stringContaining('connectivity lost'))
     })
 
     it('keeps the sensor online when polling succeeds while WebSocket is down', async () => {
@@ -2367,6 +2398,64 @@ describe('Latency logging', () => {
       await internals.pollDevices()
       expect(mockClient.getDeviceStatus).toHaveBeenCalledTimes(6)
       expect(maxConcurrentRequests).toBeLessThanOrEqual(4)
+    })
+  })
+
+  describe('status reads around trusted state', () => {
+    const device = { id: 'dev-1', name: 'Zone One', model: 'DW6HD', serial: 'SERIAL-0001' }
+
+    it('reads the device again just after the trust window when a read was dropped', async () => {
+      jest.useFakeTimers()
+      try {
+        const { mockLog, mockAPI, mockClient } = setupMocks()
+        const platform = new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
+        const internals = platform as unknown as {
+          lastPushes: Map<string, { at: number; power?: string }>
+          currentLoginResponse: unknown
+          fetchAndApplyDeviceStatus: (d: typeof device) => Promise<void>
+        }
+        internals.currentLoginResponse = { id: 'test-token', userId: 'user-123' }
+        // Trusted a second before the read, so the read disagrees rather than being overtaken.
+        internals.lastPushes.set('dev-1', { at: Date.now() - 1000, power: 'ON' })
+        mockClient.getDeviceStatus.mockResolvedValue({ power: 'OFF', brightness: 50 })
+
+        await internals.fetchAndApplyDeviceStatus(device)
+        expect(mockClient.getDeviceStatus).toHaveBeenCalledTimes(1)
+
+        await jest.advanceTimersByTimeAsync(61_500)
+
+        expect(mockClient.getDeviceStatus).toHaveBeenCalledTimes(2)
+        await mockAPI.emit('shutdown')
+      } finally {
+        jest.useRealTimers()
+      }
+    })
+
+    it('does not count a sign-in alone as reaching the cloud', async () => {
+      const { mockLog, mockAPI, mockClient } = setupMocks()
+      mockClient.login.mockResolvedValue({ id: 'test-token', userId: 'user-123', ttl: 5184000 })
+      const platform = new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
+      const internals = platform as unknown as {
+        lastRestReachabilityAt: number | null
+        refreshToken: () => Promise<unknown>
+      }
+      internals.lastRestReachabilityAt = 1_000
+
+      await internals.refreshToken()
+
+      expect(internals.lastRestReachabilityAt).toBe(1_000)
+    })
+
+    it('keeps the last known state, without an error, when a startup status has no power', async () => {
+      const { mockLog, mockAPI, mockClient } = setupMocks()
+      mockClient.getDevices.mockResolvedValue([device])
+      mockClient.getDeviceStatus.mockResolvedValue({ brightness: 50 })
+      const platform = new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
+      platform.configureAccessory(mockAccessory(device))
+
+      await mockAPI.emit('didFinishLaunching')
+
+      expect(mockLog.mock.calls.some((call: unknown[]) => String(call[0]).includes('Failed to get status'))).toBe(false)
     })
   })
 

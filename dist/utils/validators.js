@@ -16,6 +16,7 @@ exports.validateToken = validateToken;
 exports.validatePowerState = validatePowerState;
 exports.validateBrightness = validateBrightness;
 exports.clampLevel = clampLevel;
+exports.readDeviceState = readDeviceState;
 exports.parseTimestamp = parseTimestamp;
 exports.validateConfig = validateConfig;
 exports.assertDefined = assertDefined;
@@ -155,6 +156,41 @@ function clampLevel(value, min, max) {
         return min;
     }
     return Math.min(max, Math.max(min, value));
+}
+/**
+ * Reads the state fields of a Leviton status answer (REST), keeping only
+ * well-formed values, as the WebSocket path does for pushes. `invalid` names
+ * the fields that were present but not usable.
+ */
+function readDeviceState(raw) {
+    const state = {};
+    const invalid = [];
+    if (typeof raw !== 'object' || raw === null) {
+        return { state, invalid: ['status'] };
+    }
+    const record = raw;
+    if (record.power === 'ON' || record.power === 'OFF') {
+        state.power = record.power;
+    }
+    else if (record.power !== undefined) {
+        invalid.push('power');
+    }
+    for (const field of ['brightness', 'minLevel', 'maxLevel']) {
+        const value = record[field];
+        if (typeof value === 'number' && Number.isFinite(value)) {
+            state[field] = value;
+        }
+        else if (value !== undefined && value !== null) {
+            invalid.push(field);
+        }
+    }
+    for (const field of ['occupancy', 'motion']) {
+        const value = record[field];
+        if (typeof value === 'boolean') {
+            state[field] = value;
+        }
+    }
+    return { state, invalid };
 }
 /**
  * Parse a Leviton ISO timestamp such as `lastUpdated` into epoch milliseconds.
