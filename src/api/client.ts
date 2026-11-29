@@ -103,6 +103,13 @@ export const DEFAULT_API_CONFIG: ApiClientConfig = {
 }
 
 /**
+ * First delay before a device write is retried (then doubled). Short, because
+ * the whole write must finish within HomeKit's limit and an immediate retry
+ * during a load balancer burst succeeds about as often as a delayed one.
+ */
+const WRITE_RETRY_BASE_DELAY_MS = 250
+
+/**
  * Default headers for API requests
  */
 const DEFAULT_HEADERS = {
@@ -353,12 +360,15 @@ export class LevitonApiClient {
       debugLog = () => {},
       signal,
       canRetry = () => true,
+      attemptTimeoutMs = this.config.timeout,
+      retryBaseDelayMs = 500,
+      maxAttempts = this.config.maxRetryAttempts,
     } = requestOptions
 
     const method = options.method || 'GET'
     const cacheGeneration = this.cacheGenerations.get(cacheKey) ?? 0
 
-    throwIfAborted(signal, this.config.timeout)
+    throwIfAborted(signal, attemptTimeoutMs)
 
     // Check circuit breaker (gated once per logical request, never retried)
     if (!bypassCircuitBreaker && !this.circuitBreaker.canRequest()) {
@@ -394,20 +404,20 @@ export class LevitonApiClient {
         async () => {
           // Checked per attempt, after the backoff delay, so a retry never
           // starts after the caller gave up or no longer wants it.
-          throwIfAborted(signal, this.config.timeout)
+          throwIfAborted(signal, attemptTimeoutMs)
           if (lastAttempt && !canRetry()) {
             throw lastAttempt.error
           }
           try {
-            return await this.fetchAndParse<T>(url, options, debugLog, signal)
+            return await this.fetchAndParse<T>(url, options, debugLog, attemptTimeoutMs, signal)
           } catch (error) {
             lastAttempt = { error }
             throw error
           }
         },
         {
-          maxAttempts: Math.max(1, this.config.maxRetryAttempts),
-          baseDelay: 500,
+          maxAttempts: Math.max(1, maxAttempts),
+          baseDelay: retryBaseDelayMs,
           maxDelay: 5000,
           backoffMultiplier: 2,
           shouldRetry: error => !signal?.aborted && isTransientError(error) && canRetry(),
@@ -453,10 +463,11 @@ export class LevitonApiClient {
     url: string,
     options: RequestInit,
     debugLog: (msg: string) => void,
+    timeoutMs: number,
     callerSignal?: AbortSignal,
   ): Promise<T> {
     const controller = new AbortController()
-    const timeoutId = setTimeout(() => controller.abort(), this.config.timeout)
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs)
     const abortFromCaller = (): void => controller.abort()
     callerSignal?.addEventListener('abort', abortFromCaller, { once: true })
 
@@ -502,9 +513,9 @@ export class LevitonApiClient {
     } catch (error) {
       if ((error as Error).name === 'AbortError') {
         if (callerSignal?.aborted) {
-          throw abortReason(callerSignal, this.config.timeout)
+          throw abortReason(callerSignal, timeoutMs)
         }
-        throw new TimeoutError(this.config.timeout)
+        throw new TimeoutError(timeoutMs)
       }
 
       if (error instanceof TypeError || (error as Error).message?.includes('fetch')) {
@@ -649,6 +660,7 @@ export class LevitonApiClient {
     deviceId: string,
     token: string,
     debugLog?: (msg: string) => void,
+    options: { bypassCircuitBreaker?: boolean } = {},
   ): Promise<DeviceStatus> {
     const validDeviceId = validateDeviceId(deviceId)
     const validToken = validateToken(token)
@@ -666,6 +678,7 @@ export class LevitonApiClient {
         useCache: true,
         cacheKey,
         debugLog,
+        bypassCircuitBreaker: options.bypassCircuitBreaker,
       },
     )
   }
@@ -708,7 +721,19 @@ export class LevitonApiClient {
           body: JSON.stringify(body),
           headers: { Authorization: validToken },
         },
-        { debugLog: options.debugLog, signal: options.signal, canRetry: options.canRetry },
+        {
+          debugLog: options.debugLog,
+          signal: options.signal,
+          canRetry: options.canRetry,
+          attemptTimeoutMs: options.attemptTimeoutMs,
+          retryBaseDelayMs: WRITE_RETRY_BASE_DELAY_MS,
+          maxAttempts: options.maxAttempts,
+          // A HomeKit tap is rare and the person is waiting for it. During a
+          // load balancer burst about half of requests still succeed, so a
+          // breaker opened by failing polls must not refuse taps outright, and
+          // taps do not count toward opening it.
+          bypassCircuitBreaker: true,
+        },
       )
     } finally {
       // Also on failure: a timed-out or aborted PUT may still have been applied,

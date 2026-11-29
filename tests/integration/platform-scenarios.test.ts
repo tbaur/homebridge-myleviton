@@ -811,6 +811,20 @@ describe('platform against the fake Leviton server', () => {
       return fake.requests.filter(request => request.route === 'setDevice' && request.path.endsWith(`/${deviceId}`))
     }
 
+    it('retries a tap whose first attempt gets no answer, and succeeds within the time limit', async () => {
+      await startPlatform()
+      // Leviton's load balancer holds the first attempt past HomeKit's limit, then answers 504.
+      fake.failNext('setDevice', { status: 504, delayMs: 9000, path: '/api/IotSwitches/1002' })
+      const started = Date.now()
+
+      await expect(homekitWrite(zoneTwoOn(), true)).resolves.toBeUndefined()
+
+      expect(Date.now() - started).toBeLessThan(5000)
+      expect(writesTo(1002)).toHaveLength(2)
+      expect(fake.devices.get(1002)?.power).toBe('ON')
+      expect(zoneTwoOn().value).toBe(true)
+    })
+
     it('keeps the newer value when the replaced write was waiting to retry', async () => {
       await startPlatform()
       // The first write gets a fast 502, so the client waits before its retry.
@@ -987,8 +1001,8 @@ describe('platform against the fake Leviton server', () => {
       fake.echoWrites = false
       const on = onOf('Zone Two', 'Switch')
       await homekitWrite(on, true)
-      // The OFF request fails at the load balancer every time, but the switch turned off.
-      fake.failNext('setDevice', { status: 502 }, 3)
+      // The OFF request fails at the load balancer on every attempt (5), but the switch turned off.
+      fake.failNext('setDevice', { status: 502 }, 5)
       fake.setDeviceState(1002, { power: 'OFF' })
 
       await expect(homekitWrite(on, false)).rejects.toBe(HAP_STATUS.SERVICE_COMMUNICATION_FAILURE)

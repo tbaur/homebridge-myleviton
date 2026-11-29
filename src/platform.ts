@@ -159,6 +159,14 @@ interface ChangeOrigin {
 // means HomeKit gets the real outcome and no request can land after HomeKit
 // has already reported a failure.
 const WRITE_BUDGET_MS = 8_000
+// One attempt of a write waits this long for Leviton's answer before it is
+// retried, so at least three attempts start within WRITE_BUDGET_MS (the last
+// one gets what is left of it); quick failures leave room for up to five. During a load balancer burst about half of requests
+// fail or hang, and most answers that do come arrive within a second.
+const WRITE_ATTEMPT_TIMEOUT_MS = 2_500
+// Most attempts for one write. Quick 502s fit five attempts in about four
+// seconds, and each attempt during a burst succeeds about half the time.
+const WRITE_MAX_ATTEMPTS = 5
 // After a failed write, re-read the device once, because Leviton may still have
 // applied it. Longer than the client's 2s status cache.
 const WRITE_FAILURE_RECHECK_MS = 3_000
@@ -2070,6 +2078,8 @@ export class LevitonDecoraSmartPlatform {
               await this.client.setDeviceState(device.id, token, state, {
                 signal,
                 canRetry: isCurrent,
+                attemptTimeoutMs: WRITE_ATTEMPT_TIMEOUT_MS,
+                maxAttempts: WRITE_MAX_ATTEMPTS,
               })
             }, key),
           ),
@@ -2246,7 +2256,9 @@ export class LevitonDecoraSmartPlatform {
     }
     const timer = setTimeout(() => {
       this.writeRecheckTimers.delete(String(device.id))
-      this.fetchAndApplyDeviceStatus(device).catch(err => {
+      // Writes bypass the circuit breaker, so the read that shows what a
+      // failed write did must too: polls failing in the same burst may hold it open.
+      this.fetchAndApplyDeviceStatus(device, { bypassCircuitBreaker: true }).catch(err => {
         this.log.debug(`Re-read after failed write skipped for ${device.name}: ${sanitizeError(err)}`)
       })
     }, WRITE_FAILURE_RECHECK_MS)
@@ -2659,10 +2671,18 @@ export class LevitonDecoraSmartPlatform {
    * Throws on API failure so the caller decides how to report it; HomeKit
    * state is left unchanged in that case.
    */
-  private async fetchAndApplyDeviceStatus(device: DeviceInfo): Promise<void> {
+  private async fetchAndApplyDeviceStatus(
+    device: DeviceInfo,
+    options: { bypassCircuitBreaker?: boolean } = {},
+  ): Promise<void> {
     const requestedAt = Date.now()
     // Fetch actual device status from API (bypass getStatus to avoid fallback values)
-    const raw = await this.withTokenRetry(token => this.client.getDeviceStatus(device.id, token), String(device.id))
+    const raw = await this.withTokenRetry(
+      token => options.bypassCircuitBreaker
+        ? this.client.getDeviceStatus(device.id, token, undefined, { bypassCircuitBreaker: true })
+        : this.client.getDeviceStatus(device.id, token),
+      String(device.id),
+    )
     const roundTrip = Date.now() - requestedAt
     this.noteDeviceRequestSucceeded()
     const { state, invalid } = readDeviceState(raw)

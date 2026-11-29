@@ -85,7 +85,7 @@ Advanced documentation for power users, developers, and troubleshooting.
 | `loglevel` | string | `"info"` | Logging verbosity: `debug`, `info`, `warn`, `error` |
 | `pollInterval` | number | `30` | Seconds between state checks while the WebSocket is down (min 10, max 3600) |
 | `connectedPollInterval` | number | `120` | Seconds between state checks while the WebSocket is connected (min 10, max 3600, never shorter than `pollInterval`) |
-| `connectionTimeout` | number | `10000` | API/WebSocket timeout in ms (min 5000, max 60000) |
+| `connectionTimeout` | number | `10000` | Timeout in ms for sign-in, reads and the WebSocket (min 5000, max 60000). HomeKit writes always wait up to 2.5 s per attempt |
 | `excludedModels` | string[] | `[]` | Device model numbers to exclude |
 | `excludedSerials` | string[] | `[]` | Device serial numbers to exclude |
 | `removeMissingDevices` | boolean | `true` | Remove the HomeKit accessory of a device that is no longer in your My Leviton account. See step 5 under [How It Works](#how-it-works). |
@@ -304,7 +304,7 @@ Health is `degraded` (otherwise `healthy`) if any of the following hold, and eac
 | `circuitBreakerOpen` | The API circuit breaker is open |
 | `webSocketDown` | The WebSocket has been disconnected for more than 60s |
 | `apiErrorRateHigh` | Recent API error rate exceeds 50% (with a minimum sample size) |
-| `tokenRefreshFailing` | The last sign-in failed, and requests wait for the next attempt |
+| `tokenRefreshFailing` | The last sign-in failed; it is tried again on a schedule while requests keep using the current token |
 
 #### JSON field groups
 
@@ -438,7 +438,7 @@ While Leviton rejects the email and password, sign-in is tried again after 1 min
 | **Rate Limiting** | 300 writes/minute to prevent API throttling |
 | **Response Caching** | 2-second TTL reduces redundant API calls |
 | **Request Deduplication** | Identical concurrent requests share one API call |
-| **Circuit Breaker** | Stops requests during API outages, auto-recovers; transitions logged |
+| **Circuit Breaker** | Stops reads (polls and discovery) during API outages, auto-recovers; transitions logged. HomeKit writes, and the re-read after a failed write, are always sent |
 | **Account Isolation** | Each client owns its circuit breaker, rate limiter, and cache |
 | **Auto-Reconnect** | WebSocket reconnects with exponential backoff |
 | **Token Refresh** | Proactive token refresh before expiration |

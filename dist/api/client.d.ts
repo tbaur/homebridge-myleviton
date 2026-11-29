@@ -143,7 +143,9 @@ export declare class LevitonApiClient {
     /**
      * Get status of a specific device
      */
-    getDeviceStatus(deviceId: string, token: string, debugLog?: (msg: string) => void): Promise<DeviceStatus>;
+    getDeviceStatus(deviceId: string, token: string, debugLog?: (msg: string) => void, options?: {
+        bypassCircuitBreaker?: boolean;
+    }): Promise<DeviceStatus>;
     /**
      * Update device state
      */

@@ -1779,7 +1779,7 @@ describe('Characteristic handlers for all device types', () => {
           device.id,
           'test-token',
           { power: 'ON' },
-          { signal: expect.any(AbortSignal), canRetry: expect.any(Function) },
+          { signal: expect.any(AbortSignal), canRetry: expect.any(Function), attemptTimeoutMs: 2500, maxAttempts: 5 },
         )
         expect(callback).toHaveBeenCalledWith()
       })
@@ -1846,7 +1846,7 @@ describe('Characteristic handlers for all device types', () => {
           device.id,
           'test-token',
           { brightness: 75 },
-          { signal: expect.any(AbortSignal), canRetry: expect.any(Function) },
+          { signal: expect.any(AbortSignal), canRetry: expect.any(Function), attemptTimeoutMs: 2500, maxAttempts: 5 },
         )
         expect(callback).toHaveBeenCalledWith()
       })
@@ -3022,7 +3022,7 @@ describe('Write budget, failed-write re-read, and reconnect resync', () => {
         device.id,
         'test-token',
         { power: 'ON', brightness: 30 },
-        { signal: expect.any(AbortSignal), canRetry: expect.any(Function) },
+        { signal: expect.any(AbortSignal), canRetry: expect.any(Function), attemptTimeoutMs: 2500, maxAttempts: 5 },
       )
       expect(onCallback).toHaveBeenCalledWith()
       expect(levelCallback).toHaveBeenCalledWith()
@@ -3176,7 +3176,8 @@ describe('Write budget, failed-write re-read, and reconnect resync', () => {
     await jest.advanceTimersByTimeAsync(WRITE_FAILURE_RECHECK_MS)
 
     expect(mocks.mockClient.getDeviceStatus).toHaveBeenCalledTimes(1)
-    expect(mocks.mockClient.getDeviceStatus).toHaveBeenCalledWith(device.id, 'test-token')
+    // Polls failing in the same burst may hold the breaker open; this read must still go out.
+    expect(mocks.mockClient.getDeviceStatus).toHaveBeenCalledWith(device.id, 'test-token', undefined, { bypassCircuitBreaker: true })
   })
 
   it('cancels a pending re-read on shutdown', async () => {
