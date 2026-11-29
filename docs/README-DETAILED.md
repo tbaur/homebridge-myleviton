@@ -26,7 +26,7 @@ Advanced documentation for power users, developers, and troubleshooting.
 │  ├── src/platform.ts - LevitonDecoraSmartPlatform           │
 │  │   ├── Device discovery & accessory management            │
 │  │   ├── HomeKit characteristic handlers                    │
-│  │   └── State persistence & cleanup                        │
+│  │   └── Accessory cache & cleanup                          │
 │  ├── src/api/client.ts - Leviton API Client                 │
 │  │   ├── Authentication & token refresh                     │
 │  │   ├── REST API calls (HTTPS)                             │
@@ -186,7 +186,7 @@ Homebridge shows cached accessories in Home before the plugin has signed in. Eac
    - A device that Leviton marks `deleted` counts as missing.
    - With `removeMissingDevices` set to `false`, nothing is ever removed; the log names accessories that have been missing for over 24 hours so you can remove them yourself.
 6. Subscribes WebSocket only to controllable (non-excluded, non-stateless) devices
-7. Persists device data for faster subsequent startups
+7. Leaves the last known state to Homebridge's own accessory cache, so accessories appear right away at the next startup
 
 ### Real-Time Updates
 
@@ -229,12 +229,9 @@ The plugin tells the cloud's messages from the switch's by their fields. A cloud
 
 `Round trip` is the time from sending the request to Leviton's reply. `Delivery` is the time from Leviton's `lastUpdated` on the change to the moment the plugin received it. The plugin leaves `Delivery` out when that time is missing, negative, or over 60 seconds. Echoes of a HomeKit write within 5 seconds are not logged again.
 
-### State Persistence
+### Last Known State
 
-Device data is cached to `~/.homebridge/.homebridge-myleviton-state.json`:
-- Enables faster startup (devices appear immediately)
-- Provides fallback if API is temporarily unavailable
-- Automatically refreshed on successful API calls
+Homebridge keeps every accessory, with its last state, in its own cache, so accessories appear right away at startup and keep their last state if Leviton cannot be reached. Older versions of the plugin also wrote `.homebridge-myleviton-state.json` in the Homebridge storage directory; it was not needed, and the plugin now deletes it at startup.
 
 ### Connectivity Sensor (optional)
 
@@ -418,7 +415,6 @@ While Leviton rejects the email and password, sign-in is tried again after 1 min
 
 1. Control device from My Leviton app to sync
 2. Restart Homebridge to force full refresh
-3. Delete `~/.homebridge/.homebridge-myleviton-state.json` and restart
 
 ### Log Locations
 

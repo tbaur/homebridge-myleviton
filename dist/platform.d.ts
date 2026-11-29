@@ -36,7 +36,6 @@ export declare class LevitonDecoraSmartPlatform {
     private isPolling;
     private isResyncPending;
     private residenceId;
-    private devicePersistence;
     private initRetryTimer;
     private initAttempt;
     private isShuttingDown;
@@ -285,10 +284,6 @@ export declare class LevitonDecoraSmartPlatform {
      */
     private readCharacteristicValue;
     /**
-     * Reads dimmer brightness or fan rotation speed for persistence snapshots.
-     */
-    private readAccessoryLevelForPersistence;
-    /**
      * Sets up a lightbulb service
      * @returns The device status used for initialization (allows callers to reuse it)
      */
@@ -487,10 +482,6 @@ export declare class LevitonDecoraSmartPlatform {
      * Prunes stale HomeKit command timestamps to prevent unbounded map growth.
      */
     private pruneRecentHomeKitCommands;
-    /**
-     * Saves device states to persistence
-     */
-    private saveDeviceStates;
     /**
      * Cleans up resources
      */

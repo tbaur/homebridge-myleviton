@@ -43,10 +43,10 @@ var __importStar = (this && this.__importStar) || (function () {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.LevitonDecoraSmartPlatform = void 0;
 exports.registerPlatform = registerPlatform;
+const fs = __importStar(require("fs"));
 const path = __importStar(require("path"));
 const client_1 = require("./api/client");
 const websocket_1 = require("./api/websocket");
-const persistence_1 = require("./api/persistence");
 const collector_1 = require("./diagnostics/collector");
 const logger_1 = require("./utils/logger");
 const sanitizers_1 = require("./utils/sanitizers");
@@ -204,6 +204,37 @@ function upperCaseStrings(value) {
     }
     return value.filter((item) => typeof item === 'string').map(item => item.toUpperCase());
 }
+/** The file older versions saved device states to, in the Homebridge storage directory. */
+const LEGACY_STATE_FILE_NAME = '.homebridge-myleviton-state.json';
+/**
+ * Deletes the state file (and its partial `.tmp` copy) that older versions
+ * wrote. Runs in the constructor, so it logs a failure and never throws.
+ */
+function removeLegacyStateFile(api, log) {
+    let storagePath;
+    try {
+        storagePath = api?.user?.storagePath?.();
+    }
+    catch (err) {
+        log(`Could not find the Homebridge storage directory to remove the old device state file: ${(0, sanitizers_1.sanitizeError)(err)}`);
+        return;
+    }
+    if (!storagePath) {
+        return;
+    }
+    const file = path.join(storagePath, LEGACY_STATE_FILE_NAME);
+    for (const target of [file, `${file}.tmp`]) {
+        try {
+            fs.rmSync(target, { force: true });
+        }
+        catch (err) {
+            // Node's message holds the full path, which can include a user name;
+            // the error code says enough.
+            const reason = typeof err === 'object' && err !== null && 'code' in err ? String(err.code) : (0, sanitizers_1.sanitizeError)(err);
+            log(`Could not remove the old device state file ${path.basename(target)}: ${reason}`);
+        }
+    }
+}
 let hap;
 /**
  * Leviton Decora Smart Platform for Homebridge
@@ -253,8 +284,6 @@ class LevitonDecoraSmartPlatform {
     isPolling = false;
     isResyncPending = false;
     residenceId = null;
-    // Device persistence
-    devicePersistence;
     // Startup retry
     initRetryTimer = null;
     initAttempt = 0;
@@ -337,13 +366,9 @@ class LevitonDecoraSmartPlatform {
             metrics: sample => this.diagnostics.apiRequest(sample.durationMs, sample.ok, sample.networked),
             onCircuitOpen: () => this.diagnostics.breakerTrip(),
         });
-        // Setup device persistence
-        const storagePath = api?.user?.storagePath?.()
-            ? path.join(api.user.storagePath(), persistence_1.PERSISTENCE_FILE_NAME)
-            : undefined;
-        this.devicePersistence = new persistence_1.DevicePersistence(storagePath, {
-            onWarn: (msg) => this.log.warn(msg),
-        });
+        // Older versions saved device states to this file. HomeKit's own accessory
+        // cache keeps the last state, so the file is no longer written; remove it.
+        removeLegacyStateFile(api, message => this.log.debug(message));
         // Validate configuration
         if (!this.validateConfig()) {
             this.signInStoppedReason = 'the plugin configuration is invalid; see the Homebridge log';
@@ -367,7 +392,6 @@ class LevitonDecoraSmartPlatform {
         // Cleanup on shutdown
         api.on('shutdown', () => {
             this.isShuttingDown = true;
-            this.saveDeviceStates();
             this.cleanup();
             this.signals?.close();
         });
@@ -1452,29 +1476,20 @@ class LevitonDecoraSmartPlatform {
             }
             if (state.power === undefined) {
                 this.log.debug(`Leviton's status for ${device.name} had no power; keeping the last known state`);
-                return this.statusFallback(device, fallbackStatus);
+                return this.statusFallback(fallbackStatus);
             }
             const status = { ...state, power: state.power };
-            this.devicePersistence.updateFromStatus(device.id, status);
             return status;
         }
         catch (err) {
             this.log.error(`Failed to get status for ${device.name}: ${(0, sanitizers_1.sanitizeError)(err)}`);
-            return this.statusFallback(device, fallbackStatus);
+            return this.statusFallback(fallbackStatus);
         }
     }
     /** The last known state when a status read failed or had nothing usable. */
-    statusFallback(device, fallbackStatus) {
+    statusFallback(fallbackStatus) {
         if (fallbackStatus) {
             return fallbackStatus;
-        }
-        const cachedStatus = this.devicePersistence.getCachedStatus(device.id);
-        if (cachedStatus) {
-            return {
-                minLevel: 1,
-                maxLevel: 100,
-                ...cachedStatus,
-            };
         }
         return { power: POWER_OFF, brightness: 0, minLevel: 1, maxLevel: 100 };
     }
@@ -1514,23 +1529,6 @@ class LevitonDecoraSmartPlatform {
         }
         const value = service.getCharacteristic(characteristic).value;
         return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
-    }
-    /**
-     * Reads dimmer brightness or fan rotation speed for persistence snapshots.
-     */
-    readAccessoryLevelForPersistence(accessory) {
-        const lightService = accessory.getService(hap.Service.Lightbulb);
-        if (lightService) {
-            const brightness = this.readCharacteristicValue(lightService, hap.Characteristic.Brightness);
-            if (brightness !== undefined) {
-                return brightness;
-            }
-        }
-        const fanService = accessory.getService(hap.Service.Fan);
-        if (fanService) {
-            return this.readCharacteristicValue(fanService, hap.Characteristic.RotationSpeed);
-        }
-        return undefined;
     }
     /**
      * Sets up a lightbulb service
@@ -2575,40 +2573,6 @@ class LevitonDecoraSmartPlatform {
             if (now - timestamp > RECENT_HOMEKIT_COMMAND_TTL_MS) {
                 this.recentHomeKitCommands.delete(deviceId);
             }
-        }
-    }
-    /**
-     * Saves device states to persistence
-     */
-    saveDeviceStates() {
-        try {
-            this.accessories.forEach(accessory => {
-                const device = accessory.context?.device;
-                if (device) {
-                    const service = accessory.getService(hap.Service.Lightbulb) ||
-                        accessory.getService(hap.Service.Fan) ||
-                        accessory.getService(hap.Service.Switch) ||
-                        accessory.getService(hap.Service.Outlet);
-                    if (service) {
-                        const isOn = service.getCharacteristic(hap.Characteristic.On).value;
-                        const update = {
-                            id: device.id,
-                            name: device.name,
-                            model: device.model,
-                            power: isOn ? POWER_ON : POWER_OFF,
-                        };
-                        const level = this.readAccessoryLevelForPersistence(accessory);
-                        if (level !== undefined) {
-                            update.brightness = level;
-                        }
-                        this.devicePersistence.updateDevice(device.id, update);
-                    }
-                }
-            });
-            this.devicePersistence.save();
-        }
-        catch (err) {
-            this.log.error(`Failed to save device states: ${(0, sanitizers_1.sanitizeError)(err)}`);
         }
     }
     /**

@@ -10,11 +10,20 @@
 // Mock modules before imports
 jest.mock('../../src/api/client')
 jest.mock('../../src/api/websocket')
-jest.mock('../../src/api/persistence')
 
+import * as fs from 'fs'
+import * as os from 'os'
+import * as path from 'path'
 import { LevitonDecoraSmartPlatform, registerPlatform } from '../../src/platform'
 import type { LevitonConfig, LogLevel } from '../../src/types'
 import type { HomebridgeAPI, PlatformAccessory } from '../../src/types/hap'
+
+// The platform deletes an old state file from its storage directory at
+// startup, so every test gets a private directory, never a shared real one.
+const STORAGE_PATH = fs.mkdtempSync(path.join(os.tmpdir(), 'myleviton-platform-unit-'))
+afterAll(() => {
+  fs.rmSync(STORAGE_PATH, { recursive: true, force: true })
+})
 
 // Device model constants (matching platform.ts)
 const DIMMER_MODELS = ['DWVAA', 'DW1KD', 'DW6HD', 'D26HD', 'D23LP', 'DW3HL', 'D2ELV', 'D2710', 'DN6HD']
@@ -114,7 +123,7 @@ const createMockHomebridgeAPI = () => {
       await Promise.all((eventHandlers[event] ?? []).map(handler => handler()))
     },
     user: {
-      storagePath: jest.fn().mockReturnValue('/tmp/homebridge'),
+      storagePath: jest.fn().mockReturnValue(STORAGE_PATH),
     },
     hap: {
       uuid: {
@@ -224,17 +233,6 @@ const setupMocks = () => {
   }
   LevitonApiClient.mockImplementation(() => mockClient)
   
-  const { DevicePersistence } = require('../../src/api/persistence')
-  const mockPersistence = {
-    load: jest.fn().mockResolvedValue(new Map()),
-    save: jest.fn().mockResolvedValue(undefined),
-    updateDevice: jest.fn(),
-    updateFromStatus: jest.fn(),
-    getDevice: jest.fn().mockReturnValue(null),
-    hasFreshCache: jest.fn().mockReturnValue(false),
-    getCachedStatus: jest.fn().mockReturnValue(null),
-  }
-  DevicePersistence.mockImplementation(() => mockPersistence)
   
   const { createWebSocket } = require('../../src/api/websocket')
   createWebSocket.mockReturnValue({
@@ -258,14 +256,13 @@ const setupMocks = () => {
     }),
   })
   
-  return { mockLog, mockAPI, mockClient, mockPersistence }
+  return { mockLog, mockAPI, mockClient }
 }
 
 describe('LevitonDecoraSmartPlatform', () => {
   let mockLog: jest.Mock
   let mockAPI: ReturnType<typeof createMockHomebridgeAPI>
   let mockClient: ReturnType<typeof setupMocks>['mockClient']
-  let mockPersistence: ReturnType<typeof setupMocks>['mockPersistence']
 
   beforeEach(() => {
     jest.clearAllMocks()
@@ -273,7 +270,6 @@ describe('LevitonDecoraSmartPlatform', () => {
     mockLog = mocks.mockLog
     mockAPI = mocks.mockAPI
     mockClient = mocks.mockClient
-    mockPersistence = mocks.mockPersistence
   })
 
   describe('constructor', () => {
@@ -283,6 +279,17 @@ describe('LevitonDecoraSmartPlatform', () => {
       expect(platform).toBeDefined()
       expect(mockAPI.on).toHaveBeenCalledWith('didFinishLaunching', expect.any(Function))
       expect(mockAPI.on).toHaveBeenCalledWith('shutdown', expect.any(Function))
+    })
+
+    it('starts when the Homebridge storage directory cannot be read', () => {
+      mockAPI.user.storagePath.mockImplementation(() => {
+        throw new Error('no storage directory')
+      })
+
+      const platform = new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
+
+      expect(platform).toBeDefined()
+      expect(mockAPI.on).toHaveBeenCalledWith('didFinishLaunching', expect.any(Function))
     })
 
     it('should log error for missing config', () => {
@@ -1307,74 +1314,6 @@ describe('LevitonDecoraSmartPlatform', () => {
 
       expect(mockClient.getResidentialAccount).toHaveBeenCalledTimes(2)
       expect(mockLog).toHaveBeenCalledWith(expect.stringContaining('Platform ready'))
-    })
-  })
-
-  describe('shutdown', () => {
-    it('should save device states on shutdown', async () => {
-      mockClient.getDevices.mockResolvedValue([])
-      
-      new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
-      await mockAPI.emit('didFinishLaunching')
-      
-      mockAPI.emit('shutdown')
-      
-      expect(mockPersistence.save).toHaveBeenCalled()
-    })
-
-    it('does not read Brightness from fan, switch, or outlet services on shutdown', async () => {
-      const { mockLog, mockAPI, mockPersistence: persistence } = setupMocks()
-      const platform = new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
-
-      const createTrackedService = (allowed: string[]): MockServiceShape => {
-        const service = mockService()
-        service.testCharacteristic.mockImplementation((char: string) => allowed.includes(char))
-        service.getCharacteristic.mockImplementation((char: string) => {
-          const characteristic = mockCharacteristic()
-          if (char === 'On') {
-            characteristic.value = true
-          }
-          if (char === 'RotationSpeed') {
-            characteristic.value = 42
-          }
-          return characteristic
-        })
-        return service
-      }
-
-      const fanService = createTrackedService(['On', 'RotationSpeed'])
-      const switchService = createTrackedService(['On'])
-
-      const fanAccessory = {
-        context: {
-          device: { id: 'fan-1', name: 'Bedroom Fan', model: 'DW4SF', serial: 'FAN1' },
-        },
-        getService: jest.fn((type: string) => (type === 'Fan' ? fanService : undefined)),
-      }
-      const switchAccessory = {
-        context: {
-          device: { id: 'sw-1', name: 'Hall Switch', model: 'DW15S', serial: 'SW1' },
-        },
-        getService: jest.fn((type: string) => (type === 'Switch' ? switchService : undefined)),
-      }
-
-      const internals = platform as unknown as {
-        accessories: Array<typeof fanAccessory>
-        saveDeviceStates: () => void
-      }
-      internals.accessories = [fanAccessory, switchAccessory]
-      internals.saveDeviceStates()
-
-      expect(fanService.getCharacteristic).not.toHaveBeenCalledWith('Brightness')
-      expect(switchService.getCharacteristic).not.toHaveBeenCalledWith('Brightness')
-
-      expect(persistence.updateDevice).toHaveBeenCalledWith('fan-1', expect.objectContaining({
-        power: 'ON',
-        brightness: 42,
-      }))
-      const switchUpdate = persistence.updateDevice.mock.calls.find(call => call[0] === 'sw-1')?.[1]
-      expect(switchUpdate).toMatchObject({ power: 'ON' })
-      expect(switchUpdate?.brightness).toBeUndefined()
     })
   })
 

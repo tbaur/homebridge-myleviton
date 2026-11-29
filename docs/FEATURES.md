@@ -17,7 +17,7 @@
 - ✅ Immediate state resync after a WebSocket reconnect
 - ✅ Circuit breaker pattern for API resilience (transitions logged)
 - ✅ Per-account isolation of circuit breaker, rate limiter, and cache
-- ✅ Device state persistence for faster startup
+- ✅ Accessories and their last state come from Homebridge's own cache at startup
 - ✅ Optional cloud-connectivity status sensor (HomeKit contact sensor)
 - ✅ Optional homebridge-pagerduty signals (`cloud-offline` and `auth-failed`)
 - ✅ Optional diagnostics subsystem (health heartbeat, boot/shutdown snapshots, one warning when health becomes degraded — logs/JSON only)

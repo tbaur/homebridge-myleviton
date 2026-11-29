@@ -157,6 +157,36 @@ describe('platform against the fake Leviton server', () => {
 
   const DAY_AND_AN_HOUR_MS = 25 * 60 * 60 * 1000
 
+  it('removes the device state file that older versions wrote, and its partial copy', async () => {
+    const legacy = path.join(storagePath, '.homebridge-myleviton-state.json')
+    fs.writeFileSync(legacy, '{"version":1,"timestamp":0,"devices":{}}')
+    fs.writeFileSync(`${legacy}.tmp`, '{"version":1')
+
+    await startPlatform()
+
+    expect(fs.existsSync(legacy)).toBe(false)
+    expect(fs.existsSync(`${legacy}.tmp`)).toBe(false)
+  })
+
+  it('starts normally when the old state file cannot be removed', async () => {
+    // A directory with the file's name cannot be removed without recursion,
+    // which the plugin never uses.
+    const legacy = path.join(storagePath, '.homebridge-myleviton-state.json')
+    fs.mkdirSync(legacy)
+    fs.writeFileSync(path.join(legacy, 'keep'), 'not the plugin\'s')
+    fs.writeFileSync(`${legacy}.tmp`, '{"version":1')
+
+    // The failure is logged at debug level only, which this config shows.
+    await startPlatform({ ...CONFIG, loglevel: 'debug' })
+
+    expect(fs.existsSync(path.join(legacy, 'keep'))).toBe(true)
+    expect(fs.existsSync(`${legacy}.tmp`)).toBe(false)
+    const line = homebridge.lines.find(entry => entry.message.includes('Could not remove the old device state file'))
+    expect(line?.message).toContain('[debug] Could not remove the old device state file .homebridge-myleviton-state.json')
+    expect(line?.message).not.toContain(storagePath)
+    expect(homebridge.accessories.length).toBeGreaterThan(0)
+  })
+
   it('discovers devices and shows the state Leviton reports', async () => {
     await startPlatform()
 

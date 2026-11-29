@@ -21,7 +21,6 @@ tests/
     ├── client.test.ts
     ├── errors.test.ts
     ├── logger.test.ts
-    ├── persistence.test.ts
     ├── rate-limiter.test.ts
     ├── request-queue.test.ts
     ├── retry.test.ts
@@ -93,7 +92,6 @@ npx jest --verbose
 | `rate-limiter.test.ts` | `src/api/rate-limiter.ts` | Token bucket rate limiting |
 | `circuit-breaker.test.ts` | `src/api/circuit-breaker.ts` | Circuit breaker pattern |
 | `cache.test.ts` | `src/api/cache.ts` | Response caching with TTL/LRU |
-| `persistence.test.ts` | `src/api/persistence.ts` | Device state persistence |
 | `request-queue.test.ts` | `src/api/request-queue.ts` | Priority queue, deduplication |
 | `client.test.ts` | `src/api/client.ts` | API client with all integrations |
 | `websocket.test.ts` | `src/api/websocket.ts` | WebSocket connection management |
