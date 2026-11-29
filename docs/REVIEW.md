@@ -32,7 +32,7 @@ This document is a **point-in-time assessment** after a distinguished/principal-
 | **WebSocket Reconnect** | ✅ | Exponential backoff (reset only after `ready`) + long-tail retry after max attempts; silent sockets are closed after two missed ping cycles; polls all devices on reconnect so changes made during the drop are not missed |
 | **HomeKit Writes** | ✅ | Bounded at 8s (under HAP's 9s timeout) so HomeKit always gets the real result; failed writes trigger a device re-read |
 | **Connectivity Sensor** | ✅ | Online when WS **or** recent REST poll succeeds |
-| **Polling** | ✅ | Polls every device on a fixed cadence (also a REST connectivity heartbeat) |
+| **Polling** | ✅ | Reads each residence's device list on a fixed cadence, one request per residence (also a REST connectivity heartbeat) |
 | **Diagnostics Gating** | ✅ | Starts only after successful discovery |
 
 ---

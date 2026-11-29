@@ -6,7 +6,8 @@
 
 - ✅ Automatic device discovery from My Leviton cloud
 - ✅ Real-time WebSocket updates for instant state sync
-- ✅ Polling safety net (30s default, configurable) — also refreshes motion/occupancy
+- ✅ Polling safety net (30s default, configurable), one request per residence for all its devices — also refreshes motion/occupancy
+- ✅ Startup takes each device's state from the device list, with no request per device
 - ✅ Automatic retry of transient network/5xx errors with exponential backoff
 - ✅ Self-healing startup that retries discovery after a transient boot-time outage
 - ✅ Rate limiting for write operations (300/min)

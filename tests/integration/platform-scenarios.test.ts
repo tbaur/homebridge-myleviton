@@ -89,8 +89,12 @@ describe('platform against the fake Leviton server', () => {
     delete process.env.TEST_LEVITON_WS
   })
 
+  /** The platform that startPlatform, restart or restartWithoutWaiting created last. */
+  let latestPlatform: LevitonDecoraSmartPlatform | null = null
+
   async function startPlatform(config: LevitonConfig = CONFIG): Promise<LevitonDecoraSmartPlatform> {
     const platform = new LevitonDecoraSmartPlatform(homebridge.log, config, homebridge.api)
+    latestPlatform = platform
     await homebridge.launch()
     await waitFor(() => fake.subscriptions.size === fake.devices.size, 'WebSocket subscriptions')
     return platform
@@ -106,6 +110,7 @@ describe('platform against the fake Leviton server', () => {
     homebridge = createHomebridgeDouble(storagePath, cache)
     registerPlatform(homebridge.api)
     const platform = new LevitonDecoraSmartPlatform(homebridge.log, config, homebridge.api)
+    latestPlatform = platform
     for (const accessory of homebridge.accessories) {
       platform.configureAccessory(accessory as unknown as Parameters<typeof platform.configureAccessory>[0])
     }
@@ -116,8 +121,6 @@ describe('platform against the fake Leviton server', () => {
    * Like restart(), but returns while startup is still running, so a test can
    * act on cached accessories before sign-in and discovery finish.
    */
-  let latestPlatform: LevitonDecoraSmartPlatform | null = null
-
   function restartWithoutWaiting(config: LevitonConfig = CONFIG): Promise<void> {
     const cache = homebridge.shutdown()
     homebridge = createHomebridgeDouble(storagePath, cache)
@@ -138,6 +141,20 @@ describe('platform against the fake Leviton server', () => {
 
   function readsOf(deviceId: number): number {
     return fake.requests.filter(request => request.route === 'deviceStatus' && request.path.endsWith(`/${deviceId}`)).length
+  }
+
+  /** Requests for one residence's device list. */
+  function listReadsOf(residenceId: number): number {
+    return fake.requests.filter(request => request.path === `/api/Residences/${residenceId}/iotSwitches`).length
+  }
+
+  /** The next device list for the device's residence shows `change` for that device. */
+  function staleList(deviceId: number, change: Record<string, unknown>): void {
+    const residenceId = fake.devices.get(deviceId)?.residenceId
+    const records = [...fake.devices.values()]
+      .filter(device => device.residenceId === residenceId)
+      .map(device => (device.id === deviceId ? { ...device, ...change } : device))
+    fake.failNext('devices', { status: 200, body: JSON.stringify(records), path: `/api/Residences/${residenceId}/iotSwitches` })
   }
 
   function names(): string[] {
@@ -280,28 +297,166 @@ describe('platform against the fake Leviton server', () => {
 
   it('re-reads every device from Leviton after the WebSocket reconnects', async () => {
     await startPlatform()
-    const one = serviceOf(homebridge.accessories, 'Zone One', 'Lightbulb').getCharacteristic(fakeHap.Characteristic.On)
-    const two = serviceOf(homebridge.accessories, 'Zone Two', 'Switch').getCharacteristic(fakeHap.Characteristic.On)
-    // Applying a push clears the client's short status cache for that device,
-    // so the resync below has to reach the server.
-    fake.push(1001, { power: 'OFF', rssi: -60, chgReason: 1 })
-    fake.push(1002, { power: 'ON', rssi: -60, chgReason: 1 })
-    await waitFor(() => one.value === false && two.value === true, 'both pushes applied')
-    const readsBefore = fake.count('deviceStatus')
+    const listsBefore = listReadsOf(100)
 
     fake.dropSockets()
 
-    await waitFor(() => fake.count('deviceStatus') >= readsBefore + 2, 'a status read of each device')
+    await waitFor(() => listReadsOf(100) > listsBefore, 'a read of the device list')
+  })
+
+  describe('reading device state in bulk', () => {
+    const DEBUG: LevitonConfig = { ...CONFIG, loglevel: 'debug' }
+
+    function zoneTwoOn() {
+      return serviceOf(homebridge.accessories, 'Zone Two', 'Switch').getCharacteristic(fakeHap.Characteristic.On)
+    }
+
+    /** Waits until no poll cycle is running, so nothing it would still send is missed. */
+    async function pollFinished(): Promise<void> {
+      await waitFor(() => !(latestPlatform as unknown as { isPolling: boolean }).isPolling, 'the poll cycle to finish')
+    }
+
+    it('starts from the device list, without a status request for each device', async () => {
+      await startPlatform()
+
+      expect(fake.count('devices')).toBe(1)
+      expect(fake.count('deviceStatus')).toBe(0)
+    })
+
+    it('reads every device in one request per residence when it re-reads after a reconnect', async () => {
+      fake.setDeviceState(1002, { power: 'OFF' })
+      await startPlatform()
+      const listsBefore = fake.count('devices')
+      // Changed on the server only; no push tells the plugin.
+      fake.setDeviceState(1002, { power: 'ON' })
+
+      fake.dropSockets()
+
+      await waitFor(() => zoneTwoOn().value === true, 'the re-read to show the change')
+      await pollFinished()
+      expect(fake.count('devices')).toBe(listsBefore + 1)
+      expect(fake.count('deviceStatus')).toBe(0)
+    })
+
+    it('reads each residence once', async () => {
+      accountAt(0).residenceIds = [100, 101]
+      fake.setResidence(1002, 101)
+      await startPlatform()
+      const listsBefore = fake.count('devices')
+      fake.setDeviceState(1001, { power: 'OFF' })
+      fake.setDeviceState(1002, { power: 'ON' })
+      const zoneOneOn = serviceOf(homebridge.accessories, 'Zone One', 'Lightbulb').getCharacteristic(fakeHap.Characteristic.On)
+
+      fake.dropSockets()
+
+      await waitFor(() => zoneOneOn.value === false && zoneTwoOn().value === true, 'both changes')
+      await pollFinished()
+      expect(fake.count('devices')).toBe(listsBefore + 2)
+      expect(fake.count('deviceStatus')).toBe(0)
+    })
+
+    it('keeps what HomeKit shows, and reads no device on its own, when the list fails', async () => {
+      fake.setDeviceState(1002, { power: 'OFF' })
+      await startPlatform(DEBUG)
+      fake.setDeviceState(1002, { power: 'ON' })
+      // Every attempt of the next list read fails.
+      fake.failNext('devices', { status: 502 }, 3)
+
+      fake.dropSockets()
+
+      await waitFor(() => logged('info', 'Could not read the device list for residence 100'), 'the failed list read')
+      await pollFinished()
+      expect(zoneTwoOn().value).toBe(false)
+      expect(fake.count('deviceStatus')).toBe(0)
+    })
+
+    it('keeps what HomeKit shows when the list answer is not a list', async () => {
+      fake.setDeviceState(1002, { power: 'OFF' })
+      await startPlatform(DEBUG)
+      fake.setDeviceState(1002, { power: 'ON' })
+      fake.failNext('devices', { status: 200, body: '{"error":"unexpected"}' })
+
+      fake.dropSockets()
+
+      await waitFor(() => logged('info', 'the answer was not a list'), 'the bad list answer')
+      await pollFinished()
+      expect(zoneTwoOn().value).toBe(false)
+      expect(fake.count('deviceStatus')).toBe(0)
+    })
+
+    it('skips listed devices it does not show, and does not read one that has left the list', async () => {
+      // A button controller is listed but has no accessory and no subscription.
+      fake.devices.set(1003, placeholderDevice(3, { model: 'DW4BC' }))
+      latestPlatform = new LevitonDecoraSmartPlatform(homebridge.log, DEBUG, homebridge.api)
+      await homebridge.launch()
+      await waitFor(() => fake.subscriptions.size === 2, 'WebSocket subscriptions')
+      fake.devices.delete(1002)
+      fake.setDeviceState(1001, { power: 'ON' })
+      const zoneOneOn = serviceOf(homebridge.accessories, 'Zone One', 'Lightbulb').getCharacteristic(fakeHap.Characteristic.On)
+
+      fake.dropSockets()
+
+      await waitFor(() => logged('info', 'Not polling Zone Two: it is no longer in the device list for residence 100'), 'Zone Two to be skipped')
+      await pollFinished()
+      expect(zoneOneOn.value).toBe(true)
+      expect(fake.count('deviceStatus')).toBe(0)
+    })
+
+    it('does not apply a record that Leviton marks deleted', async () => {
+      fake.setDeviceState(1002, { power: 'OFF' })
+      await startPlatform(DEBUG)
+      fake.setDeviceState(1002, { power: 'ON', deleted: true })
+
+      fake.dropSockets()
+
+      await waitFor(() => logged('info', 'Not polling Zone Two'), 'Zone Two to be skipped')
+      await pollFinished()
+      expect(zoneTwoOn().value).toBe(false)
+    })
+
+    it('takes a device listed in two residences from the one it belongs to', async () => {
+      accountAt(0).residenceIds = [100, 101]
+      fake.setResidence(1001, 101)
+      fake.setDeviceState(1001, { power: 'OFF' })
+      await startPlatform(DEBUG)
+      const zoneOneOn = serviceOf(homebridge.accessories, 'Zone One', 'Lightbulb').getCharacteristic(fakeHap.Characteristic.On)
+      // Residence 100, read first, also lists an old copy of Zone One.
+      const oldCopy = { ...fake.devices.get(1001), residenceId: 100, power: 'ON' }
+      const residence100 = [...fake.devices.values()].filter(device => device.residenceId === 100)
+      fake.failNext('devices', { status: 200, body: JSON.stringify([oldCopy, ...residence100]), path: '/api/Residences/100/iotSwitches' })
+      const before = listReadsOf(101)
+
+      fake.dropSockets()
+
+      await waitFor(() => listReadsOf(101) > before, 'both lists to be read')
+      await pollFinished()
+      expect(zoneOneOn.value).toBe(false)
+    })
+
+    it('does not let a list that was requested before a push undo the push', async () => {
+      fake.setDeviceState(1002, { power: 'OFF' })
+      await startPlatform(DEBUG)
+      const listsBefore = fake.count('devices')
+      // The re-read's list answers late, with the server's old state.
+      fake.failNext('devices', { delayMs: 1500, passThrough: true })
+
+      fake.dropSockets()
+      await waitFor(() => fake.count('devices') > listsBefore && fake.subscriptions.size === 2, 'the list request and the new subscriptions')
+      fake.push(1002, { power: 'ON', rssi: -60, chgReason: 1 })
+      await waitFor(() => zoneTwoOn().value === true, 'the push')
+      await waitFor(() => logged('info', 'Ignored status read for Zone Two'), 'the late list to be handled')
+
+      expect(zoneTwoOn().value).toBe(true)
+    })
   })
 
   describe('devices that leave the account', () => {
-    /** Runs a resync poll (a WebSocket reconnect) and waits for its read of Zone One. */
+    /** Runs a resync poll (a WebSocket reconnect) and waits for it to finish. */
     async function resync(): Promise<void> {
-      const before = readsOf(1001)
-      // A push clears the client's short status cache, so the resync reaches the server.
-      fake.push(1001, { power: before % 2 === 0 ? 'OFF' : 'ON', rssi: -60, chgReason: 1 })
+      const polling = () => (latestPlatform as unknown as { isPolling: boolean }).isPolling
+      const before = listReadsOf(100)
       fake.dropSockets()
-      await waitFor(() => readsOf(1001) > before, 'a resync read of Zone One')
+      await waitFor(() => listReadsOf(100) > before && !polling(), 'a resync poll')
       await waitFor(() => fake.subscriptions.size === 1, 'resubscribe')
     }
 
@@ -316,7 +471,7 @@ describe('platform against the fake Leviton server', () => {
       expect(logged('info', 'Zone Two')).toBe(true)
       expect(homebridge.updates.some(list => list.includes(accessoryNamed('Zone Two')))).toBe(true)
       expect(setListeners('Zone Two')).toBeGreaterThan(0)
-      expect(readsOf(1002)).toBe(1) // only the read at the first startup
+      expect(readsOf(1002)).toBe(0) // both startups use the device list
     })
 
     it('does not poll an accessory whose device is missing', async () => {
@@ -324,16 +479,15 @@ describe('platform against the fake Leviton server', () => {
       fake.devices.delete(1002)
       await restart()
       await waitFor(() => fake.subscriptions.size === 1, 'subscription after restart')
-      // A push clears the client's short status cache, so the resync below reaches the server.
-      fake.push(1001, { power: 'OFF', rssi: -60, chgReason: 1 })
-      const readsOfZoneOne = readsOf(1001)
-      await waitFor(() => accessoryNamed('Zone One').services.some(service => service.type.kind === 'Lightbulb'
-        && service.getCharacteristic(fakeHap.Characteristic.On).value === false), 'the push')
+      const zoneOneOn = serviceOf(homebridge.accessories, 'Zone One', 'Lightbulb').getCharacteristic(fakeHap.Characteristic.On)
+      // Changed on the server only, so the resync shows when it has run.
+      fake.setDeviceState(1001, { power: zoneOneOn.value === true ? 'OFF' : 'ON' })
+      const expected = zoneOneOn.value !== true
 
       fake.dropSockets()
-      await waitFor(() => readsOf(1001) > readsOfZoneOne, 'the resync read of Zone One')
+      await waitFor(() => zoneOneOn.value === expected && !(latestPlatform as unknown as { isPolling: boolean }).isPolling, 'the resync')
 
-      expect(readsOf(1002)).toBe(1)
+      expect(readsOf(1002)).toBe(0)
     })
 
     it('keeps an accessory missing for just under 24 hours', async () => {
@@ -408,7 +562,7 @@ describe('platform against the fake Leviton server', () => {
 
       expect(names()).toEqual(['Zone One', 'Zone Two'])
       expect(accessoryNamed('Zone Two').context.missingSince).toBe(mark)
-      expect(readsOf(1002)).toBe(1)
+      expect(readsOf(1002)).toBe(0)
       expect(logged('warn', 'the residence list for account 10 was empty')).toBe(true)
     })
 
@@ -441,6 +595,8 @@ describe('platform against the fake Leviton server', () => {
       fake.failNext('deviceStatus', { status: 404, path: '/api/IotSwitches/1002' })
       await restart()
       await waitFor(() => fake.subscriptions.size === 1, 'subscription after restart')
+      // Zone Two is now in no list the plugin polls, so each poll reads it on its own.
+      fake.setResidence(1002, 102)
       // Leviton refuses Zone Two with the current token and again with a new one.
       fake.failNext('deviceStatus', { status: 401, path: '/api/IotSwitches/1002' }, 2)
       const readies = () => homebridge.lines.filter(line => line.message.includes('WebSocket authenticated and ready')).length
@@ -683,9 +839,8 @@ describe('platform against the fake Leviton server', () => {
       await startPlatform()
       fake.setDeviceState(1002, { power: 'OFF' })
       fake.failNext('login', { delayMs: 400, passThrough: true })
-      // Leviton answers the startup read of Zone Two with its state from before the write.
-      const stale = { ...fake.devices.get(1002)!, power: 'OFF' }
-      fake.failNext('deviceStatus', { status: 200, body: JSON.stringify(stale), path: '/api/IotSwitches/1002' })
+      // Leviton's startup device list shows Zone Two as it was before the write.
+      staleList(1002, { power: 'OFF' })
 
       const launching = restartWithoutWaiting()
       await homekitWrite(zoneTwoOn(), true)
@@ -882,8 +1037,7 @@ describe('platform against the fake Leviton server', () => {
     }
 
     function staleRead(deviceId: number, change: Record<string, unknown>): void {
-      const body = JSON.stringify({ ...fake.devices.get(deviceId), ...change })
-      fake.failNext('deviceStatus', { status: 200, body, path: `/api/IotSwitches/${deviceId}` })
+      staleList(deviceId, change)
     }
 
     function ignored(name: string): boolean {
@@ -1037,18 +1191,16 @@ describe('platform against the fake Leviton server', () => {
       expect(fake.count('setDevice')).toBe(writes + 1)
     })
 
-    it('signs in once for a device Leviton refuses, then blames the device', async () => {
+    it('signs in once for a residence Leviton refuses, then blames the residence', async () => {
       const platform = await startPlatform()
       const polling = () => (platform as unknown as { isPolling: boolean }).isPolling
-      fake.failNext('deviceStatus', { status: 401, path: '/api/IotSwitches/1001' }, 20)
+      fake.failNext('devices', { status: 401, path: '/api/Residences/100/iotSwitches' }, 20)
       const logins = fake.count('login')
       const resync = async (): Promise<void> => {
-        const reads = readsOf(1001)
-        // A push clears the client's short status cache, so the resync reaches the server.
-        fake.push(1001, { power: reads % 2 === 0 ? 'OFF' : 'ON', rssi: -60, chgReason: 1 })
+        const reads = listReadsOf(100)
         await waitFor(() => fake.subscriptions.size === 2, 'subscriptions')
         fake.dropSockets()
-        await waitFor(() => readsOf(1001) > reads, 'the resync read')
+        await waitFor(() => listReadsOf(100) > reads, 'the resync read')
         await waitFor(() => !polling() && fake.subscriptions.size === 2, 'the resync poll to finish')
       }
 

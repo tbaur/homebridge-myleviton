@@ -96,6 +96,8 @@ const SIGN_IN_UNAVAILABLE_RETRY_MAX_MS = 5 * 60 * 1000;
 // within this long after a sign-in the token is not the problem, so it does not.
 const RECENT_SIGN_IN_MS = 5 * 60 * 1000;
 const POLL_DEVICE_CONCURRENCY = 4;
+/** Polls in a row that a residence's device list must fail before the log warns. */
+const RESIDENCE_LIST_WARN_AFTER = 3;
 // Self-healing startup: if initial device discovery fails (e.g. a transient
 // Leviton/network outage at boot), retry with exponential backoff instead of
 // leaving the plugin permanently dead until a manual Homebridge restart.
@@ -279,9 +281,10 @@ class LevitonDecoraSmartPlatform {
     signInFailure = null;
     signInRetryMs = SIGN_IN_RETRY_MIN_MS;
     signInRetryTimer = null;
-    // Devices Leviton refused even with a freshly issued token. A refusal for one
-    // of them does not start another sign-in.
-    refusedDeviceIds = new Set();
+    // Devices (by id) and residences (`residence:<id>`) that Leviton refused even
+    // with a freshly issued token. A refusal for one of them does not start
+    // another sign-in.
+    refusedResources = new Set();
     // True while startup (discovery) is running, so two timers cannot run it at once.
     isInitializing = false;
     // Set when discovery is refused (401/403) after a successful sign-in, so that
@@ -294,6 +297,17 @@ class LevitonDecoraSmartPlatform {
     isPolling = false;
     isResyncPending = false;
     residenceId = null;
+    /** Residences found by the last discovery. A poll reads each one's device list once. */
+    pollResidenceIds = [];
+    /** The residence whose list each device was last seen in. */
+    deviceResidence = new Map();
+    /** Polls in a row in which each residence's device list could not be read. */
+    residenceListFailures = new Map();
+    /**
+     * Each listed device's record from the discovery in progress, with the time
+     * its list was requested. Setup uses it instead of reading each device.
+     */
+    discoveredStates = new Map();
     // Startup retry
     initRetryTimer = null;
     initAttempt = 0;
@@ -518,7 +532,7 @@ class LevitonDecoraSmartPlatform {
     async discoverAndSetup() {
         this.log.info('Starting My Leviton Decora Smart platform...');
         this.logPagerDutySupport();
-        {
+        try {
             // Clean up any duplicate cache entries before processing
             // This is defensive - duplicates can occur due to race conditions in older versions
             this.deduplicateAccessories();
@@ -609,6 +623,10 @@ class LevitonDecoraSmartPlatform {
             this.lastRestReachabilityAt = Date.now();
             this.startDiagnostics();
             this.log.info('Platform ready');
+        }
+        finally {
+            // Later setups (and polls) read Leviton, not this discovery's records.
+            this.discoveredStates.clear();
         }
     }
     /**
@@ -711,8 +729,11 @@ class LevitonDecoraSmartPlatform {
                 residenceIds.add(id);
             }
         }
+        this.discoveredStates.clear();
+        const deviceResidence = new Map();
         for (const rid of residenceIds) {
             try {
+                const requestedAt = Date.now();
                 const residenceDevices = await this.client.getDevices(rid, token, debugLog);
                 if (!Array.isArray(residenceDevices)) {
                     incomplete.push(`the device list for residence ${rid} was not a list`);
@@ -731,6 +752,8 @@ class LevitonDecoraSmartPlatform {
                         continue;
                     }
                     deviceById.set(String(device.id), device);
+                    deviceResidence.set(String(device.id), rid);
+                    this.discoveredStates.set(String(device.id), { raw: device, requestedAt });
                 }
                 if (!residenceId) {
                     residenceId = rid;
@@ -748,6 +771,8 @@ class LevitonDecoraSmartPlatform {
         if (!residenceId && deviceById.size === 0) {
             throw new Error('No valid residence found in residential permissions');
         }
+        this.pollResidenceIds = Array.from(residenceIds);
+        this.deviceResidence = deviceResidence;
         // Subscribe only to controllable, non-excluded devices (skip stateless controllers).
         const excludedModels = (this.config.excludedModels || []).map(m => m.toUpperCase());
         const excludedSerials = (this.config.excludedSerials || []).map(s => s.toUpperCase());
@@ -1486,24 +1511,47 @@ class LevitonDecoraSmartPlatform {
         if (!readStatus) {
             return fallbackStatus ?? { power: POWER_OFF, brightness: 0, minLevel: 1, maxLevel: 100 };
         }
+        // Discovery already listed this device with its state: no request needed.
+        const listed = this.discoveredStates.get(String(device.id));
+        if (listed) {
+            this.discoveredStates.delete(String(device.id));
+            const { state } = (0, validators_1.readDeviceState)(listed.raw);
+            const status = this.statusFromRead(device, listed.raw, fallbackStatus);
+            if (state.power !== undefined && this.isStaleStatus(device.id, listed.requestedAt, state) !== 'fresh') {
+                // A WebSocket update or confirmed write came after the list was
+                // requested: keep the list's level range, but not its power or level.
+                this.log.debug(`Ignored the listed state for ${device.name}: a newer update arrived`);
+                const trusted = this.lastPushes.get(String(device.id));
+                return {
+                    ...status,
+                    power: trusted?.power ?? fallbackStatus?.power ?? status.power,
+                    brightness: trusted?.brightness ?? fallbackStatus?.brightness ?? status.brightness,
+                };
+            }
+            return status;
+        }
         try {
             const raw = await this.withTokenRetry(token => this.client.getDeviceStatus(device.id, token), String(device.id));
             this.noteDeviceRequestSucceeded();
-            const { state, invalid } = (0, validators_1.readDeviceState)(raw);
-            if (invalid.includes('power')) {
-                throw new Error(`Leviton's status had a power that is not valid`);
-            }
-            if (state.power === undefined) {
-                this.log.debug(`Leviton's status for ${device.name} had no power; keeping the last known state`);
-                return this.statusFallback(fallbackStatus);
-            }
-            const status = { ...state, power: state.power };
-            return status;
+            return this.statusFromRead(device, raw, fallbackStatus);
         }
         catch (err) {
             this.log.error(`Failed to get status for ${device.name}: ${(0, sanitizers_1.sanitizeError)(err)}`);
             return this.statusFallback(fallbackStatus);
         }
+    }
+    /** A device's status from a Leviton record, or the last known state when the record has no usable power. */
+    statusFromRead(device, raw, fallbackStatus) {
+        const { state, invalid } = (0, validators_1.readDeviceState)(raw);
+        if (invalid.includes('power')) {
+            this.log.error(`Failed to get status for ${device.name}: Leviton's status had a power that is not valid`);
+            return this.statusFallback(fallbackStatus);
+        }
+        if (state.power === undefined) {
+            this.log.debug(`Leviton's status for ${device.name} had no power; keeping the last known state`);
+            return this.statusFallback(fallbackStatus);
+        }
+        return { ...state, power: state.power };
     }
     /** The last known state when a status read failed or had nothing usable. */
     statusFallback(fallbackStatus) {
@@ -2087,14 +2135,15 @@ class LevitonDecoraSmartPlatform {
     /**
      * Runs `operation` with the current token. If Leviton refuses it, signs in
      * again once and retries, unless a newer token is already in use (then that
-     * one is used) or `deviceId` was refused even with a fresh token before.
+     * one is used) or `resource` was refused even with a fresh token before.
+     * `resource` names what was asked for: a device id, or `residence:<id>`.
      */
-    async withTokenRetry(operation, deviceId) {
+    async withTokenRetry(operation, resource) {
         const token = await this.ensureValidToken();
         try {
             const result = await operation(token);
-            if (deviceId !== undefined) {
-                this.refusedDeviceIds.delete(deviceId);
+            if (resource !== undefined) {
+                this.refusedResources.delete(resource);
             }
             return result;
         }
@@ -2107,9 +2156,9 @@ class LevitonDecoraSmartPlatform {
             if (current && current !== token) {
                 return await operation(current);
             }
-            // This device was already refused with a token that had just been issued:
-            // the device, not the token, is the problem.
-            if (deviceId !== undefined && this.refusedDeviceIds.has(deviceId)) {
+            // This device or residence was already refused with a token that had just
+            // been issued: it, not the token, is the problem.
+            if (resource !== undefined && this.refusedResources.has(resource)) {
                 throw err;
             }
             this.log.debug('Leviton refused the token; signing in again');
@@ -2119,9 +2168,9 @@ class LevitonDecoraSmartPlatform {
                 return await operation(login.id);
             }
             catch (retryErr) {
-                if (retryErr instanceof errors_1.AuthenticationError && deviceId !== undefined) {
-                    this.refusedDeviceIds.add(deviceId);
-                    this.log.debug(`Leviton refused device ${deviceId} with a new token; it will not cause another sign-in`);
+                if (retryErr instanceof errors_1.AuthenticationError && resource !== undefined) {
+                    this.refusedResources.add(resource);
+                    this.log.debug(`Leviton refused ${resource} with a new token; it will not cause another sign-in`);
                 }
                 throw retryErr;
             }
@@ -2386,6 +2435,14 @@ class LevitonDecoraSmartPlatform {
             : this.client.getDeviceStatus(device.id, token), String(device.id));
         const roundTrip = Date.now() - requestedAt;
         this.noteDeviceRequestSucceeded();
+        this.applyStatusRead(device, raw, requestedAt, roundTrip);
+    }
+    /**
+     * Applies a device's record from Leviton (a single read or a residence list)
+     * to HomeKit, unless a HomeKit write or a newer WebSocket update makes it out
+     * of date. `requestedAt` is when the request that returned it was sent.
+     */
+    applyStatusRead(device, raw, requestedAt, roundTrip) {
         const { state, invalid } = (0, validators_1.readDeviceState)(raw);
         if (invalid.length > 0) {
             this.log.debug(`Ignored a power or level that is not valid in the status read for ${device.name}: ${invalid.join(', ')}`);
@@ -2492,6 +2549,78 @@ class LevitonDecoraSmartPlatform {
         let pollOk = 0;
         let pollFailed = 0;
         const cycleStart = Date.now();
+        if (pollTargets.length === 0) {
+            await this.pollRestReachabilityHeartbeat();
+            return;
+        }
+        // One list request per residence reads every device in it. A device listed
+        // in more than one residence is taken from the residence it was last seen
+        // in, otherwise from the last list that has it, as discovery does.
+        const targetsById = new Map(pollTargets.map(device => [String(device.id), device]));
+        const listed = new Map();
+        const listedResidences = new Set();
+        const failedResidences = new Set();
+        for (const residenceId of this.pollResidenceIds) {
+            const requestedAt = Date.now();
+            let records;
+            try {
+                records = await this.withTokenRetry(token => this.client.getDevices(residenceId, token), `residence:${residenceId}`);
+            }
+            catch (err) {
+                failedResidences.add(residenceId);
+                this.noteResidenceListFailed(residenceId, (0, sanitizers_1.sanitizeError)(err));
+                continue;
+            }
+            if (!Array.isArray(records)) {
+                failedResidences.add(residenceId);
+                this.noteResidenceListFailed(residenceId, 'the answer was not a list');
+                continue;
+            }
+            const roundTrip = Date.now() - requestedAt;
+            this.noteDeviceRequestSucceeded();
+            this.noteResidenceListRead(residenceId);
+            anyPollSucceeded = true;
+            listedResidences.add(residenceId);
+            for (const record of records) {
+                const id = (0, validators_1.isRecord)(record) && record.deleted !== true ? record.id : undefined;
+                const device = typeof id === 'string' || typeof id === 'number' ? targetsById.get(String(id)) : undefined;
+                if (!device) {
+                    continue;
+                }
+                const key = String(device.id);
+                if (listed.get(key)?.residenceId === this.deviceResidence.get(key)) {
+                    continue;
+                }
+                listed.set(key, { device, record, residenceId, requestedAt, roundTrip });
+            }
+        }
+        for (const [key, entry] of listed) {
+            this.deviceResidence.set(key, entry.residenceId);
+            this.applyStatusRead(entry.device, entry.record, entry.requestedAt, entry.roundTrip);
+            pollOk++;
+        }
+        // Devices that no list answered for.
+        const singleReads = [];
+        for (const device of pollTargets) {
+            const id = String(device.id);
+            if (listed.has(id)) {
+                continue;
+            }
+            const residenceId = this.deviceResidence.get(id);
+            if (residenceId !== undefined && listedResidences.has(residenceId)) {
+                // Gone from its residence since startup; the next discovery decides what to do.
+                this.log.debug(`Not polling ${device.name}: it is no longer in the device list for residence ${residenceId}`);
+            }
+            else if (failedResidences.size > 0) {
+                // Its list failed, or it may be in a list that failed: keep what Home
+                // shows, rather than reading devices one by one during an outage.
+                pollFailed++;
+            }
+            else {
+                // In no list at all (kept from the cache): read it on its own.
+                singleReads.push(device);
+            }
+        }
         const pollSingleDevice = async (device) => {
             try {
                 await this.fetchAndApplyDeviceStatus(device);
@@ -2514,14 +2643,10 @@ class LevitonDecoraSmartPlatform {
                 }
             }
         };
-        if (pollTargets.length === 0) {
-            await this.pollRestReachabilityHeartbeat();
-            return;
-        }
-        const workerCount = Math.min(POLL_DEVICE_CONCURRENCY, pollTargets.length);
+        const workerCount = Math.min(POLL_DEVICE_CONCURRENCY, singleReads.length);
         let nextIndex = 0;
         // Workers share one index, so fan-out stays bounded while requests run in parallel.
-        const takeNextTarget = () => pollTargets[nextIndex++];
+        const takeNextTarget = () => singleReads[nextIndex++];
         const workers = Array.from({ length: workerCount }, async () => {
             for (let target = takeNextTarget(); target !== undefined; target = takeNextTarget()) {
                 await pollSingleDevice(target);
@@ -2533,6 +2658,26 @@ class LevitonDecoraSmartPlatform {
         // heartbeat for the connectivity sensor, covering the case where the
         // WebSocket is down but REST still works (or vice versa).
         this.recomputeCloudConnectivity(anyPollSucceeded);
+    }
+    /**
+     * A residence's device list could not be read in a poll. Its devices keep
+     * what Home shows; after a few polls in a row the log says so once.
+     */
+    noteResidenceListFailed(residenceId, reason) {
+        const failures = (this.residenceListFailures.get(residenceId) ?? 0) + 1;
+        this.residenceListFailures.set(residenceId, failures);
+        this.log.debug(`Could not read the device list for residence ${residenceId}: ${reason}`);
+        if (failures === RESIDENCE_LIST_WARN_AFTER) {
+            this.log.warn(`Could not read the device list for residence ${residenceId} in ${failures} polls in a row; its devices keep their last state in Home until it can be read (${reason})`);
+        }
+    }
+    /** A residence's device list was read; logs once if it had been failing. */
+    noteResidenceListRead(residenceId) {
+        const failures = this.residenceListFailures.get(residenceId) ?? 0;
+        this.residenceListFailures.delete(residenceId);
+        if (failures >= RESIDENCE_LIST_WARN_AFTER) {
+            this.log.info(`The device list for residence ${residenceId} can be read again`);
+        }
     }
     /**
      * Combines WebSocket push and REST poll signals for the connectivity sensor.
