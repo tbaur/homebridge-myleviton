@@ -90,6 +90,18 @@ describe('config.schema.json', () => {
     expect(advanced?.items).toContain('pagerdutySignals')
   })
 
+  it('offers removeMissingDevices, on by default, in the Device Exclusions fieldset', () => {
+    const prop = schema.schema.properties.removeMissingDevices as SchemaProperty & { default?: unknown }
+    expect(prop.type).toBe('boolean')
+    expect(prop.default).toBe(true)
+
+    const exclusions = schema.layout.find(
+      (section): section is { title: string; items: unknown[] } =>
+        typeof section === 'object' && section !== null && (section as { title?: string }).title === 'Device Exclusions',
+    )
+    expect(exclusions?.items).toContain('removeMissingDevices')
+  })
+
   it('never declares `required` as a boolean (invalid draft-07; breaks ajv validation)', () => {
     const requiredValues: unknown[] = []
     collectRequiredValues(schema.schema, requiredValues)

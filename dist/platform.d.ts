@@ -42,6 +42,8 @@ export declare class LevitonDecoraSmartPlatform {
     private writeRecheckTimers;
     private lastPushes;
     private lastPollCycleStartedAt;
+    private readonly unconfirmedDeviceIds;
+    private readonly unpolledDeviceIds;
     private lastCloudCommands;
     private readonly diagnostics;
     private diagnosticsTimer;
@@ -210,19 +212,19 @@ export declare class LevitonDecoraSmartPlatform {
      */
     private findAccessoryByDevice;
     /**
-     * Unregisters accessories whose device is no longer in the Leviton account.
+     * Handles cached accessories whose device was not in this discovery.
      *
-     * Without this the cached list only ever grows: a switch the user removes or
-     * replaces stays in HomeKit as a tile that never updates and whose taps fail.
-     *
-     * Only ever called with a complete, non-empty discovery result. A partial or
-     * empty response must not reach here, because treating it as authoritative
-     * would delete accessories that are merely temporarily missing — taking the
-     * user's rooms, scenes and automations with them.
+     * They are set up from the cache and kept. One is removed only when its
+     * device was missing from complete discoveries at least
+     * {@link MISSING_DEVICE_GRACE_MS} apart, at most
+     * {@link MAX_REMOVALS_PER_DISCOVERY} at a time, and not at all when
+     * `removeMissingDevices` is off. Removing an accessory also removes it from
+     * the user's rooms, scenes and automations, so a partial or wrong answer from
+     * Leviton must never cause one.
      *
      * @returns Number of accessories removed
      */
-    private removeOrphanedAccessories;
+    private handleUnlistedAccessories;
     /**
      * Cached device accessories whose serial is not in `devices`.
      */
@@ -233,6 +235,10 @@ export declare class LevitonDecoraSmartPlatform {
     private removeCachedAccessory;
     /**
      * Sets up the appropriate service for a device
+     */
+    /**
+     * @param readStatus False for an accessory whose device is missing from the
+     *   account: its last HomeKit state is kept and Leviton is not asked.
      */
     private setupService;
     /**

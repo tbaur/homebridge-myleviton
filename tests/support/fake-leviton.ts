@@ -28,6 +28,13 @@ export const FAKE_USER_ID = 1
 export const FAKE_ACCOUNT_ID = 10
 export const FAKE_RESIDENCE_ID = 100
 
+export interface FakeAccount {
+  id: number
+  primaryResidenceId: number | null
+  /** Residences in the order the account's residence list returns them. */
+  residenceIds: number[]
+}
+
 export interface FakeDevice {
   id: number
   name: string
@@ -68,6 +75,8 @@ export interface FakeFault {
   delayMs?: number
   /** Replace the body. Default: the load balancer's HTML page for 5xx, JSON for anything else. */
   body?: string
+  /** Only a request to exactly this path takes the fault, e.g. `/api/Residences/101/iotSwitches`. */
+  path?: string
 }
 
 export interface FakeRequest {
@@ -89,6 +98,32 @@ function loadBalancerPage(status: number): { reason: string; html: string } {
   const reason = STATUS_TEXT[status] ?? 'Error'
   const title = `${status} ${reason}`
   return { reason, html: `<html> <head><title>${title}</title></head> <body> <center><h1>${title}</h1></center> </body> </html>` }
+}
+
+/** A placeholder dimmer numbered `n`: id 1000 + n, "Zone N", SERIAL-000N. */
+export function placeholderDevice(n: number, overrides: Partial<FakeDevice> = {}): FakeDevice {
+  return {
+    id: 1000 + n,
+    name: `Zone ${n}`,
+    serial: `SERIAL-${String(n).padStart(4, '0')}`,
+    model: 'DW6HD',
+    manufacturer: 'Leviton',
+    version: '1.0.0',
+    power: 'OFF',
+    brightness: 50,
+    minLevel: 1,
+    maxLevel: 100,
+    connected: true,
+    deleted: false,
+    lastUpdated: new Date().toISOString(),
+    residenceId: FAKE_RESIDENCE_ID,
+    localIP: '192.0.2.10',
+    mac: '02:00:00:00:00:01',
+    lat: 0,
+    long: 0,
+    matterManualCode: '00000000000',
+    ...overrides,
+  }
 }
 
 /** Placeholder devices: a dimmer and a switch. */
@@ -142,6 +177,10 @@ export function defaultDevices(): FakeDevice[] {
 
 export class FakeLeviton {
   readonly devices = new Map<number, FakeDevice>()
+  /** Residential accounts the person has, each with its residences. Devices belong to a residence by `residenceId`. */
+  accounts: FakeAccount[] = [{ id: FAKE_ACCOUNT_ID, primaryResidenceId: FAKE_RESIDENCE_ID, residenceIds: [FAKE_RESIDENCE_ID] }]
+  /** Residences shared with the person directly, through a permission with `residenceId` and no account. */
+  sharedResidenceIds: number[] = []
   /** Every REST request, in arrival order. */
   readonly requests: FakeRequest[] = []
   /** Socket upgrade attempts, including rejected ones. */
@@ -251,6 +290,15 @@ export class FakeLeviton {
     }
   }
 
+  /** Moves a device to another residence on the account. */
+  setResidence(deviceId: number, residenceId: number): void {
+    const device = this.devices.get(deviceId)
+    if (!device) {
+      throw new Error(`No fake device ${deviceId}`)
+    }
+    device.residenceId = residenceId
+  }
+
   /** Changes a device as the switch would, without notifying anyone. */
   setDeviceState(deviceId: number, change: Partial<Pick<FakeDevice, 'power' | 'brightness' | 'connected' | 'deleted'>>): void {
     const device = this.devices.get(deviceId)
@@ -299,13 +347,19 @@ export class FakeLeviton {
       const route = this.routeOf(req.method ?? 'GET', url.pathname)
       this.requests.push({ route, method: req.method ?? 'GET', path: url.pathname, authorization: req.headers.authorization, body })
 
-      const fault = route === 'unknown' ? undefined : this.faults.get(route)?.shift()
+      const fault = route === 'unknown' ? undefined : this.takeFault(route, url.pathname)
       if (fault) {
         this.later(fault.delayMs ?? 0, () => this.sendFault(res, fault))
         return
       }
       this.answer(route, req.method ?? 'GET', url.pathname, req.headers.authorization, body, res)
     })
+  }
+
+  private takeFault(route: FakeRoute, pathname: string): FakeFault | undefined {
+    const queue = this.faults.get(route)
+    const index = queue?.findIndex(fault => fault.path === undefined || fault.path === pathname) ?? -1
+    return index === -1 ? undefined : queue?.splice(index, 1)[0]
   }
 
   private routeOf(method: string, pathname: string): FakeRoute | 'unknown' {
@@ -366,25 +420,40 @@ export class FakeLeviton {
     const lastSegment = pathname.split('/').pop() ?? ''
     switch (route) {
       case 'permissions':
-        this.sendJson(res, 200, [{ id: 5, residentialAccountId: FAKE_ACCOUNT_ID, access: 'owner' }])
+        this.sendJson(res, 200, [
+          ...this.accounts.map((account, index) => ({ id: 5 + index, residentialAccountId: account.id, access: 'owner' })),
+          ...this.sharedResidenceIds.map((residenceId, index) => ({ id: 50 + index, residenceId, access: 'guest' })),
+        ])
         return
-      case 'account':
-        if (lastSegment !== String(FAKE_ACCOUNT_ID)) {
+      case 'account': {
+        const account = this.accounts.find(candidate => String(candidate.id) === lastSegment)
+        if (!account) {
           this.sendUnauthorized(res)
           return
         }
-        this.sendJson(res, 200, { id: FAKE_ACCOUNT_ID, name: 'Home', primaryResidenceId: FAKE_RESIDENCE_ID })
+        this.sendJson(res, 200, { id: account.id, name: 'Home', primaryResidenceId: account.primaryResidenceId })
         return
-      case 'residences':
-        this.sendJson(res, 200, [{ id: FAKE_RESIDENCE_ID, name: 'Home' }])
-        return
-      case 'devices':
-        if (pathname !== `/api/Residences/${FAKE_RESIDENCE_ID}/iotSwitches`) {
+      }
+      case 'residences': {
+        const account = this.accounts.find(candidate => String(candidate.id) === pathname.split('/')[3])
+        if (!account) {
           this.sendUnauthorized(res)
           return
         }
-        this.sendJson(res, 200, [...this.devices.values()])
+        this.sendJson(res, 200, account.residenceIds.map(id => ({ id, name: 'Home' })))
         return
+      }
+      case 'devices': {
+        const residenceId = Number(pathname.split('/')[3])
+        const known = this.sharedResidenceIds.includes(residenceId)
+          || this.accounts.some(account => account.residenceIds.includes(residenceId) || account.primaryResidenceId === residenceId)
+        if (!known) {
+          this.sendUnauthorized(res)
+          return
+        }
+        this.sendJson(res, 200, [...this.devices.values()].filter(device => device.residenceId === residenceId))
+        return
+      }
       case 'deviceStatus': {
         const device = this.devices.get(Number(lastSegment))
         if (!device) {

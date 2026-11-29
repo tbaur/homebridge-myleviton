@@ -45,6 +45,11 @@ export interface LevitonConfig extends PlatformConfig {
   connectivitySensor?: boolean
   connectivitySensorName?: string
   /**
+   * Remove the HomeKit accessory of a device that has left the My Leviton
+   * account, after it has been missing for at least 24 hours. On when missing.
+   */
+  removeMissingDevices?: boolean
+  /**
    * Write cloud-offline and auth-failed to homebridge-pagerduty's signal store.
    * Off when missing.
    */
@@ -120,6 +125,8 @@ export interface DeviceInfo {
   model: string
   manufacturer?: string
   version?: string
+  /** Set by Leviton on a device that was deleted but is still listed. */
+  deleted?: boolean
 }
 
 /**
@@ -148,7 +155,9 @@ export interface LoginResponse {
  * Residential permission from Leviton API
  */
 export interface ResidentialPermission {
-  residentialAccountId: string
+  residentialAccountId?: string
+  /** Set instead of residentialAccountId when a single residence is shared with the person. */
+  residenceId?: string
   [key: string]: unknown
 }
 

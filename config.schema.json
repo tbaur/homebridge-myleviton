@@ -86,6 +86,12 @@
           "placeholder": "e.g., DW4BC"
         }
       },
+      "removeMissingDevices": {
+        "title": "Remove Devices That Leave My Leviton",
+        "type": "boolean",
+        "default": true,
+        "description": "When a device is no longer in your My Leviton account, remove it from HomeKit after it has been missing at two startups at least 24 hours apart. Removing an accessory also removes it from its room, scenes and automations. If more than 3 are due at one startup, none are removed and the log names them. Turn this off to remove such accessories yourself."
+      },
       "excludedSerials": {
         "title": "Excluded Serial Numbers",
         "type": "array",
@@ -161,7 +167,7 @@
     {
       "type": "fieldset",
       "title": "Device Exclusions",
-      "description": "Optionally exclude specific device types or individual devices from appearing in HomeKit.",
+      "description": "Optionally exclude specific device types or individual devices from appearing in HomeKit, and choose whether accessories for devices that leave your My Leviton account are removed.",
       "expandable": true,
       "expanded": false,
       "items": [
@@ -180,7 +186,8 @@
           "items": {
             "type": "string"
           }
-        }
+        },
+        "removeMissingDevices"
       ]
     },
     {

@@ -222,26 +222,86 @@ export interface LogLine {
   message: string
 }
 
+/** An accessory as Homebridge writes it to its cache file: values and props, no listeners. */
+export interface CachedAccessory {
+  displayName: string
+  UUID: string
+  context: string
+  services: Array<{
+    kind: string
+    displayName: string
+    characteristics: Array<{ kind: string; value: unknown; props: Props }>
+  }>
+}
+
+function serializeAccessory(accessory: FakePlatformAccessory): CachedAccessory {
+  return {
+    displayName: accessory.displayName,
+    UUID: accessory.UUID,
+    context: JSON.stringify(accessory.context),
+    services: accessory.services.map(service => ({
+      kind: service.type.kind,
+      displayName: service.displayName,
+      characteristics: [...service.characteristics.values()].map(characteristic => ({
+        kind: characteristic.kind,
+        value: JSON.parse(JSON.stringify(characteristic.value ?? null)),
+        props: { ...characteristic.props },
+      })),
+    })),
+  }
+}
+
+/** Rebuilds an accessory from the cache file, as Homebridge does at startup. */
+function reviveAccessory(cached: CachedAccessory): FakePlatformAccessory {
+  const accessory = new FakePlatformAccessory(cached.displayName, cached.UUID)
+  accessory.services.length = 0
+  accessory.context = JSON.parse(cached.context) as Record<string, unknown>
+  for (const saved of cached.services) {
+    const service = new Service[saved.kind as keyof typeof Service](saved.displayName)
+    for (const characteristic of saved.characteristics) {
+      const type = Characteristic[characteristic.kind as keyof typeof Characteristic]
+      service.getCharacteristic(type).setProps(characteristic.props).updateValue(characteristic.value)
+    }
+    accessory.services.push(service)
+  }
+  return accessory
+}
+
 export interface HomebridgeDouble {
   api: HomebridgeAPI
   log: ((message: string) => void) & Record<LogLine['level'], (message: string) => void>
   lines: LogLine[]
   /** Accessories currently registered with Homebridge, cached or new. */
   accessories: FakePlatformAccessory[]
+  /** Every accessory list passed to `updatePlatformAccessories`. */
+  updates: FakePlatformAccessory[][]
   /** Runs every `didFinishLaunching` handler and waits for them to finish. */
   launch(): Promise<void>
-  shutdown(): void
+  /**
+   * Saves the cache, then runs the `shutdown` handlers, in Homebridge's order.
+   * Returns the cache file's contents for the next start.
+   */
+  shutdown(): CachedAccessory[]
 }
 
 /**
- * Builds the Homebridge API the platform is constructed with. To start from
- * cached accessories, pass them to the platform's `configureAccessory` before
- * `launch()`, as Homebridge does.
+ * Builds the Homebridge API the platform is constructed with.
+ *
+ * `cache` is what an earlier double's `shutdown()` returned. Its accessories
+ * are rebuilt into `accessories`; pass each to the platform's
+ * `configureAccessory` before `launch()`, as Homebridge does. Like Homebridge,
+ * the double rewrites its cache from every registered accessory whenever one
+ * is registered, updated or unregistered, and again at shutdown.
  */
-export function createHomebridgeDouble(storagePath: string): HomebridgeDouble {
+export function createHomebridgeDouble(storagePath: string, cache: CachedAccessory[] = []): HomebridgeDouble {
   const events = new EventEmitter()
   const lines: LogLine[] = []
-  const accessories: FakePlatformAccessory[] = []
+  const accessories: FakePlatformAccessory[] = cache.map(reviveAccessory)
+  const updates: FakePlatformAccessory[][] = []
+  let saved: CachedAccessory[] = cache
+  const save = () => {
+    saved = accessories.map(serializeAccessory)
+  }
   const write = (level: LogLine['level']) => (message: string) => {
     lines.push({ level, message })
   }
@@ -262,8 +322,12 @@ export function createHomebridgeDouble(storagePath: string): HomebridgeDouble {
     registerPlatform: () => undefined,
     registerPlatformAccessories: (_plugin: string, _platform: string, added: FakePlatformAccessory[]) => {
       accessories.push(...added)
+      save()
     },
-    updatePlatformAccessories: () => undefined,
+    updatePlatformAccessories: (updated: FakePlatformAccessory[]) => {
+      updates.push([...updated])
+      save()
+    },
     unregisterPlatformAccessories: (_plugin: string, _platform: string, removed: FakePlatformAccessory[]) => {
       for (const accessory of removed) {
         const index = accessories.indexOf(accessory)
@@ -271,6 +335,7 @@ export function createHomebridgeDouble(storagePath: string): HomebridgeDouble {
           accessories.splice(index, 1)
         }
       }
+      save()
     },
   }
   return {
@@ -280,13 +345,17 @@ export function createHomebridgeDouble(storagePath: string): HomebridgeDouble {
     log,
     lines,
     accessories,
+    updates,
     async launch() {
       await Promise.all(events.listeners('didFinishLaunching').map(listener => listener()))
     },
     shutdown() {
+      save()
       for (const listener of events.listeners('shutdown')) {
         listener()
       }
+      events.removeAllListeners()
+      return saved
     },
   }
 }

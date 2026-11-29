@@ -377,6 +377,7 @@ function redactConfig(config) {
         structuredLogs: config.structuredLogs ?? false,
         connectivitySensor: config.connectivitySensor ?? false,
         pagerdutySignals: config.pagerdutySignals ?? false,
+        removeMissingDevices: config.removeMissingDevices ?? true,
         excludedModels: Array.isArray(config.excludedModels) ? config.excludedModels.length : 0,
         excludedSerials: Array.isArray(config.excludedSerials) ? config.excludedSerials.length : 0,
     };

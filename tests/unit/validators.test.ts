@@ -254,6 +254,12 @@ describe('validateConfig', () => {
     expect(() => validateConfig({ ...validConfig, connectivitySensorName: '' })).toThrow(ConfigurationError)
   })
 
+  it('should validate the removeMissingDevices option', () => {
+    expect(validateConfig({ ...validConfig, removeMissingDevices: false }).removeMissingDevices).toBe(false)
+    expect(validateConfig(validConfig).removeMissingDevices).toBeUndefined()
+    expect(() => validateConfig({ ...validConfig, removeMissingDevices: 'no' })).toThrow('removeMissingDevices must be a boolean')
+  })
+
   it('should validate the pagerdutySignals option', () => {
     expect(validateConfig({ ...validConfig, pagerdutySignals: true }).pagerdutySignals).toBe(true)
     expect(validateConfig(validConfig).pagerdutySignals).toBeUndefined()

@@ -100,6 +100,7 @@ Your devices will appear in the Home app automatically.
 | `connectionTimeout` | | API/WebSocket timeout in ms (default: 10000) |
 | `excludedModels` | | Device models to skip, e.g. `["DW15P"]` |
 | `excludedSerials` | | Device serials to skip |
+| `removeMissingDevices` | | Remove the HomeKit accessory of a device that left your My Leviton account, once it has been missing at two startups at least 24 hours apart (default: on). If more than 3 are due at one startup, none are removed and the log names them |
 | `structuredLogs` | | Output logs as JSON for log aggregation tools |
 | `connectivitySensor` | | Expose a HomeKit contact sensor for Leviton cloud reachability (default: off) |
 | `connectivitySensorName` | | Name for the connectivity sensor (default: "Leviton Cloud") |

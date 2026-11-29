@@ -199,7 +199,8 @@ const setupMocks = () => {
     getResidentialPermissions: jest.fn().mockResolvedValue([{ residentialAccountId: 'account-123' }]),
     getResidentialAccount: jest.fn().mockResolvedValue({ id: 'res-obj-123', primaryResidenceId: 'residence-123' }),
     getDevices: jest.fn().mockResolvedValue([]),
-    getResidences: jest.fn().mockResolvedValue([]),
+    // The account's residence list includes its primary residence, as Leviton's does.
+    getResidences: jest.fn().mockResolvedValue([{ id: 'residence-123' }]),
     getDeviceStatus: jest.fn().mockResolvedValue({ power: 'ON', brightness: 50, minLevel: 1, maxLevel: 100 }),
     setDeviceState: jest.fn().mockResolvedValue({}),
     clearCache: jest.fn(),
@@ -655,15 +656,34 @@ describe('LevitonDecoraSmartPlatform', () => {
   })
 
   describe('orphaned accessory cleanup', () => {
-    it('should unregister an accessory whose device left the account', async () => {
+    it('marks an accessory whose device left the account instead of removing it', async () => {
       const { mockLog, mockAPI, mockClient } = setupMocks()
-      const kept = { id: 'dev-1', name: 'Kept Light', model: 'DW6HD', serial: 'ABC123' }
-      const removed = { id: 'dev-2', name: 'Sold Switch', model: 'DW15S', serial: 'DEF456' }
+      const kept = { id: 'dev-1', name: 'Zone One', model: 'DW6HD', serial: 'SERIAL-0001' }
+      const removed = { id: 'dev-2', name: 'Zone Two', model: 'DW15S', serial: 'SERIAL-0002' }
       mockClient.getDevices.mockResolvedValue([kept])
 
       const platform = new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
       const keptAccessory = mockAccessory(kept)
       const orphanAccessory = mockAccessory(removed)
+      platform.configureAccessory(keptAccessory)
+      platform.configureAccessory(orphanAccessory)
+
+      await mockAPI.emit('didFinishLaunching')
+
+      expect(mockAPI.unregisterPlatformAccessories).not.toHaveBeenCalled()
+      expect(typeof (orphanAccessory.context as { missingSince?: number }).missingSince).toBe('number')
+    })
+
+    it('unregisters an accessory whose device has been missing for over 24 hours', async () => {
+      const { mockLog, mockAPI, mockClient } = setupMocks()
+      const kept = { id: 'dev-1', name: 'Zone One', model: 'DW6HD', serial: 'SERIAL-0001' }
+      const removed = { id: 'dev-2', name: 'Zone Two', model: 'DW15S', serial: 'SERIAL-0002' }
+      mockClient.getDevices.mockResolvedValue([kept])
+
+      const platform = new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
+      const keptAccessory = mockAccessory(kept)
+      const orphanAccessory = mockAccessory(removed)
+      ;(orphanAccessory.context as { missingSince?: number }).missingSince = Date.now() - 25 * 60 * 60 * 1000
       platform.configureAccessory(keptAccessory)
       platform.configureAccessory(orphanAccessory)
 
@@ -723,7 +743,7 @@ describe('LevitonDecoraSmartPlatform', () => {
         expect(unlistedAccessory.getService).toHaveBeenCalledWith('Lightbulb')
         expect(
           mocks.mockLog.mock.calls.some(
-            (call: unknown[]) => typeof call[0] === 'string' && call[0].includes('1 cached accessories were kept'),
+            (call: unknown[]) => typeof call[0] === 'string' && call[0].includes('Kept 1 cached accessory'),
           ),
         ).toBe(true)
       }

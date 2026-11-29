@@ -52,7 +52,7 @@ jest.mock('../../src/api/websocket', () => {
 
 import { LevitonDecoraSmartPlatform, registerPlatform } from '../../src/platform'
 import type { LevitonConfig } from '../../src/types'
-import { FAKE_EMAIL, FAKE_PASSWORD, FakeLeviton, startFakeLeviton } from '../support/fake-leviton'
+import { FAKE_EMAIL, FAKE_PASSWORD, FakeLeviton, placeholderDevice, startFakeLeviton } from '../support/fake-leviton'
 import { HAP_STATUS, createHomebridgeDouble, fakeHap, homekitWrite, serviceOf } from '../support/homebridge-double'
 import type { HomebridgeDouble } from '../support/homebridge-double'
 import { waitFor } from '../support/wait-for'
@@ -89,9 +89,53 @@ describe('platform against the fake Leviton server', () => {
   async function startPlatform(): Promise<LevitonDecoraSmartPlatform> {
     const platform = new LevitonDecoraSmartPlatform(homebridge.log, CONFIG, homebridge.api)
     await homebridge.launch()
-    await waitFor(() => fake.subscriptions.size === 2, 'WebSocket subscriptions')
+    await waitFor(() => fake.subscriptions.size === fake.devices.size, 'WebSocket subscriptions')
     return platform
   }
+
+  /**
+   * Shuts the running platform down and starts a new one from the cache file,
+   * the way a Homebridge restart does: accessories are rebuilt from saved
+   * values and context, with no listeners from the old platform.
+   */
+  async function restart(config: LevitonConfig = CONFIG): Promise<void> {
+    const cache = homebridge.shutdown()
+    homebridge = createHomebridgeDouble(storagePath, cache)
+    registerPlatform(homebridge.api)
+    const platform = new LevitonDecoraSmartPlatform(homebridge.log, config, homebridge.api)
+    for (const accessory of homebridge.accessories) {
+      platform.configureAccessory(accessory as unknown as Parameters<typeof platform.configureAccessory>[0])
+    }
+    await homebridge.launch()
+  }
+
+  function setListeners(name: string): number {
+    const accessory = accessoryNamed(name)
+    const service = accessory.services.find(candidate => candidate.type.kind !== 'AccessoryInformation')
+    return service ? service.getCharacteristic(fakeHap.Characteristic.On).listenerCount('set') : 0
+  }
+
+  function readsOf(deviceId: number): number {
+    return fake.requests.filter(request => request.route === 'deviceStatus' && request.path.endsWith(`/${deviceId}`)).length
+  }
+
+  function names(): string[] {
+    return homebridge.accessories.map(accessory => accessory.displayName).sort()
+  }
+
+  function accessoryNamed(name: string) {
+    const accessory = homebridge.accessories.find(candidate => candidate.displayName === name)
+    if (!accessory) {
+      throw new Error(`No accessory "${name}"`)
+    }
+    return accessory
+  }
+
+  function logged(level: 'info' | 'warn', text: string): boolean {
+    return homebridge.lines.some(line => line.level === level && line.message.includes(text))
+  }
+
+  const DAY_AND_AN_HOUR_MS = 25 * 60 * 60 * 1000
 
   it('discovers devices and shows the state Leviton reports', async () => {
     await startPlatform()
@@ -115,21 +159,12 @@ describe('platform against the fake Leviton server', () => {
 
   it('trims a cache saved by an older version and keeps it trimmed after discovery', async () => {
     await startPlatform()
-    const cached = [...homebridge.accessories]
-    homebridge.shutdown()
     // What an older version left in the cache: the whole Leviton record.
-    for (const accessory of cached) {
+    for (const accessory of homebridge.accessories) {
       Object.assign(accessory.context.device as object, { lat: 0, long: 0, localIP: '192.0.2.99', matterManualCode: '00000000000' })
     }
 
-    homebridge = createHomebridgeDouble(storagePath)
-    registerPlatform(homebridge.api)
-    const platform = new LevitonDecoraSmartPlatform(homebridge.log, CONFIG, homebridge.api)
-    for (const accessory of cached) {
-      homebridge.accessories.push(accessory)
-      platform.configureAccessory(accessory as unknown as Parameters<typeof platform.configureAccessory>[0])
-    }
-    await homebridge.launch()
+    await restart()
 
     expect(homebridge.accessories).toHaveLength(2)
     for (const accessory of homebridge.accessories) {
@@ -197,5 +232,367 @@ describe('platform against the fake Leviton server', () => {
     fake.dropSockets()
 
     await waitFor(() => fake.count('deviceStatus') >= readsBefore + 2, 'a status read of each device')
+  })
+
+  describe('devices that leave the account', () => {
+    /** Runs a resync poll (a WebSocket reconnect) and waits for its read of Zone One. */
+    async function resync(): Promise<void> {
+      const before = readsOf(1001)
+      // A push clears the client's short status cache, so the resync reaches the server.
+      fake.push(1001, { power: before % 2 === 0 ? 'OFF' : 'ON', rssi: -60, chgReason: 1 })
+      fake.dropSockets()
+      await waitFor(() => readsOf(1001) > before, 'a resync read of Zone One')
+      await waitFor(() => fake.subscriptions.size === 1, 'resubscribe')
+    }
+
+    it('keeps an accessory the first time its device is missing, with working handlers and no status reads', async () => {
+      await startPlatform()
+      fake.devices.delete(1002)
+
+      await restart()
+
+      expect(names()).toEqual(['Zone One', 'Zone Two'])
+      expect(typeof accessoryNamed('Zone Two').context.missingSince).toBe('number')
+      expect(logged('info', 'Zone Two')).toBe(true)
+      expect(homebridge.updates.some(list => list.includes(accessoryNamed('Zone Two')))).toBe(true)
+      expect(setListeners('Zone Two')).toBeGreaterThan(0)
+      expect(readsOf(1002)).toBe(1) // only the read at the first startup
+    })
+
+    it('does not poll an accessory whose device is missing', async () => {
+      await startPlatform()
+      fake.devices.delete(1002)
+      await restart()
+      await waitFor(() => fake.subscriptions.size === 1, 'subscription after restart')
+      // A push clears the client's short status cache, so the resync below reaches the server.
+      fake.push(1001, { power: 'OFF', rssi: -60, chgReason: 1 })
+      const readsOfZoneOne = readsOf(1001)
+      await waitFor(() => accessoryNamed('Zone One').services.some(service => service.type.kind === 'Lightbulb'
+        && service.getCharacteristic(fakeHap.Characteristic.On).value === false), 'the push')
+
+      fake.dropSockets()
+      await waitFor(() => readsOf(1001) > readsOfZoneOne, 'the resync read of Zone One')
+
+      expect(readsOf(1002)).toBe(1)
+    })
+
+    it('keeps an accessory missing for just under 24 hours', async () => {
+      await startPlatform()
+      fake.devices.delete(1002)
+      await restart()
+      accessoryNamed('Zone Two').context.missingSince = Date.now() - 23 * 60 * 60 * 1000
+
+      await restart()
+
+      expect(names()).toEqual(['Zone One', 'Zone Two'])
+    })
+
+    it.each([
+      ['more than a day in the future', () => Date.now() + 2 * DAY_AND_AN_HOUR_MS],
+      ['from before the plugin marked anything', () => 1_000],
+    ])('starts counting again when the missing mark is %s', async (_label, mark) => {
+      await startPlatform()
+      fake.devices.delete(1002)
+      await restart()
+      accessoryNamed('Zone Two').context.missingSince = mark()
+
+      const before = Date.now()
+      await restart()
+      const after = Date.now()
+
+      expect(names()).toEqual(['Zone One', 'Zone Two'])
+      const missingSince = accessoryNamed('Zone Two').context.missingSince as number
+      expect(missingSince).toBeGreaterThanOrEqual(before)
+      expect(missingSince).toBeLessThanOrEqual(after)
+    })
+
+    it('keeps a mark a few hours in the future, and does not remove the accessory', async () => {
+      await startPlatform()
+      fake.devices.delete(1002)
+      await restart()
+      const mark = Date.now() + 3 * 60 * 60 * 1000
+      accessoryNamed('Zone Two').context.missingSince = mark
+
+      await restart()
+
+      expect(names()).toEqual(['Zone One', 'Zone Two'])
+      expect(accessoryNamed('Zone Two').context.missingSince).toBe(mark)
+    })
+
+    it('keeps the accessory and its rooms when Leviton changes a device serial but not its id', async () => {
+      await startPlatform()
+      const uuid = accessoryNamed('Zone Two').UUID
+      fake.devices.get(1002)!.serial = 'SERIAL-0099'
+
+      await restart()
+      await waitFor(() => fake.subscriptions.size === 2, 'subscriptions after restart')
+
+      expect(names()).toEqual(['Zone One', 'Zone Two'])
+      const zoneTwo = accessoryNamed('Zone Two')
+      expect(zoneTwo.UUID).toBe(uuid)
+      expect((zoneTwo.context.device as { serial: string }).serial).toBe('SERIAL-0099')
+      expect(zoneTwo.context.missingSince).toBeUndefined()
+      expect(setListeners('Zone Two')).toBeGreaterThan(0)
+      fake.push(1002, { power: 'ON', rssi: -60, chgReason: 1 })
+      await waitFor(() => serviceOf(homebridge.accessories, 'Zone Two', 'Switch').getCharacteristic(fakeHap.Characteristic.On).value === true, 'the push')
+    })
+
+    it('keeps a mark, and reads nothing, during an incomplete discovery', async () => {
+      await startPlatform()
+      fake.devices.delete(1002)
+      await restart()
+      const mark = accessoryNamed('Zone Two').context.missingSince
+      fake.failNext('residences', { status: 200, body: '[]' })
+
+      await restart()
+
+      expect(names()).toEqual(['Zone One', 'Zone Two'])
+      expect(accessoryNamed('Zone Two').context.missingSince).toBe(mark)
+      expect(readsOf(1002)).toBe(1)
+      expect(logged('warn', 'the residence list for account 10 was empty')).toBe(true)
+    })
+
+    it('stops polling, until the next startup, an unlisted device that Leviton does not know', async () => {
+      fake.accounts[0].residenceIds = [100, 101]
+      fake.setResidence(1002, 101)
+      await startPlatform()
+      fake.devices.delete(1002)
+      // Residence 101's list fails (all three attempts), so Zone Two is kept and polled.
+      fake.failNext('devices', { status: 502, path: '/api/Residences/101/iotSwitches' }, 3)
+      await restart()
+      await waitFor(() => fake.subscriptions.size === 1, 'subscription after restart')
+
+      await resync()
+      await waitFor(() => logged('info', 'Stopped polling "Zone Two"'), 'polling of Zone Two to stop')
+      const readsAfterStop = readsOf(1002)
+
+      await resync()
+
+      expect(readsOf(1002)).toBe(readsAfterStop)
+    })
+
+    it('keeps polling an unlisted device whose read failed because sign-in failed', async () => {
+      fake.accounts[0].residenceIds = [100, 101]
+      fake.setResidence(1002, 101)
+      await startPlatform()
+      // Residence 101's list fails (all three attempts), so Zone Two is kept and polled.
+      fake.failNext('devices', { status: 502, path: '/api/Residences/101/iotSwitches' }, 3)
+      // Zone Two's read at startup fails too, so the client keeps no recent answer for the resync to reuse.
+      fake.failNext('deviceStatus', { status: 404, path: '/api/IotSwitches/1002' })
+      await restart()
+      await waitFor(() => fake.subscriptions.size === 1, 'subscription after restart')
+      // Leviton refuses the token for Zone Two twice, and the sign-in after the first refusal fails.
+      fake.failNext('deviceStatus', { status: 401, path: '/api/IotSwitches/1002' }, 2)
+      fake.failNext('login', { status: 502 }, 3)
+      const logins = fake.count('login')
+
+      await resync()
+      await waitFor(() => fake.count('login') === logins + 3, 'the failed sign-in', 6_000)
+      const readsBefore = readsOf(1002)
+      // Right after a failed sign-in: the read is refused again and no sign-in is tried.
+      await resync()
+      await waitFor(() => readsOf(1002) === readsBefore + 1, 'the second refused read of Zone Two')
+
+      await resync()
+
+      await waitFor(() => readsOf(1002) === readsBefore + 2, 'Zone Two to be read again')
+      expect(logged('info', 'Stopped polling "Zone Two"')).toBe(false)
+    })
+
+    it('removes all three when exactly three accessories are due', async () => {
+      for (const n of [3, 4]) {
+        fake.devices.set(1000 + n, placeholderDevice(n))
+      }
+      await startPlatform()
+      for (const id of [1002, 1003, 1004]) {
+        fake.devices.delete(id)
+      }
+      await restart()
+      for (const name of ['Zone Two', 'Zone 3', 'Zone 4']) {
+        accessoryNamed(name).context.missingSince = Date.now() - DAY_AND_AN_HOUR_MS
+      }
+
+      await restart()
+
+      expect(names()).toEqual(['Zone One'])
+    })
+
+    it('removes an accessory whose device is still missing at a startup 24 hours later', async () => {
+      await startPlatform()
+      fake.devices.delete(1002)
+      await restart()
+      expect(names()).toEqual(['Zone One', 'Zone Two'])
+      accessoryNamed('Zone Two').context.missingSince = Date.now() - DAY_AND_AN_HOUR_MS
+
+      await restart()
+
+      expect(names()).toEqual(['Zone One'])
+      expect(logged('info', 'Removing "Zone Two"')).toBe(true)
+    })
+
+    it('forgets the missing mark when the device comes back', async () => {
+      await startPlatform()
+      const zoneTwo = fake.devices.get(1002)
+      fake.devices.delete(1002)
+      await restart()
+      expect(typeof accessoryNamed('Zone Two').context.missingSince).toBe('number')
+      fake.devices.set(1002, zoneTwo!)
+      accessoryNamed('Zone Two').context.missingSince = Date.now() - DAY_AND_AN_HOUR_MS
+
+      await restart()
+
+      expect(names()).toEqual(['Zone One', 'Zone Two'])
+      expect(accessoryNamed('Zone Two').context.missingSince).toBeUndefined()
+    })
+
+    it('removes nothing when more than three accessories are due at once', async () => {
+      for (const n of [3, 4, 5]) {
+        fake.devices.set(1000 + n, placeholderDevice(n))
+      }
+      await startPlatform()
+      for (const id of [1002, 1003, 1004, 1005]) {
+        fake.devices.delete(id)
+      }
+      await restart()
+      for (const name of ['Zone Two', 'Zone 3', 'Zone 4', 'Zone 5']) {
+        accessoryNamed(name).context.missingSince = Date.now() - DAY_AND_AN_HOUR_MS
+      }
+
+      await restart()
+
+      expect(names()).toHaveLength(5)
+      expect(logged('warn', 'none were removed')).toBe(true)
+    })
+
+    it('keeps accessories, unmarked, when one residence answers with an empty list', async () => {
+      fake.accounts[0].residenceIds = [100, 101]
+      fake.setResidence(1002, 101)
+      await startPlatform()
+      fake.failNext('devices', { status: 200, body: '[]', path: '/api/Residences/101/iotSwitches' })
+
+      await restart()
+
+      expect(names()).toEqual(['Zone One', 'Zone Two'])
+      expect(accessoryNamed('Zone Two').context.missingSince).toBeUndefined()
+    })
+
+    it('treats a device Leviton marks deleted as missing', async () => {
+      await startPlatform()
+      fake.setDeviceState(1002, { deleted: true })
+
+      await restart()
+
+      expect(names()).toEqual(['Zone One', 'Zone Two'])
+      expect(typeof accessoryNamed('Zone Two').context.missingSince).toBe('number')
+    })
+
+    it('never removes accessories when removeMissingDevices is off', async () => {
+      await startPlatform()
+      fake.devices.delete(1002)
+      await restart({ ...CONFIG, removeMissingDevices: false })
+      expect(logged('info', 'removeMissingDevices is off')).toBe(true)
+      accessoryNamed('Zone Two').context.missingSince = Date.now() - DAY_AND_AN_HOUR_MS
+
+      await restart({ ...CONFIG, removeMissingDevices: false })
+
+      expect(names()).toEqual(['Zone One', 'Zone Two'])
+      expect(logged('warn', 'removeMissingDevices')).toBe(true)
+    })
+
+    it('skips a residence shared through a permission with no account, as before', async () => {
+      fake.sharedResidenceIds = [101]
+      fake.setResidence(1002, 101)
+      // Only Zone One is listed, so only its subscription is expected.
+      fake.devices.delete(1002)
+
+      await startPlatform()
+
+      expect(names()).toEqual(['Zone One'])
+      expect(fake.requests.some(request => request.path === '/api/Residences/101/iotSwitches')).toBe(false)
+    })
+
+    it('sets up cached accessories when every residence lists no devices', async () => {
+      await startPlatform()
+      fake.failNext('devices', { status: 200, body: '[]' })
+
+      await restart()
+
+      expect(names()).toEqual(['Zone One', 'Zone Two'])
+      expect(setListeners('Zone One')).toBeGreaterThan(0)
+      expect(accessoryNamed('Zone One').context.missingSince).toBeUndefined()
+    })
+
+    describe('a partial answer marks nothing', () => {
+      // Each case below hides Zone Two (residence 101 or account 11) behind one
+      // kind of incomplete answer. Zone Two must be kept and not marked missing.
+      async function expectZoneTwoKeptUnmarked(): Promise<void> {
+        await restart()
+        expect(names()).toEqual(['Zone One', 'Zone Two'])
+        expect(accessoryNamed('Zone Two').context.missingSince).toBeUndefined()
+        expect(setListeners('Zone Two')).toBeGreaterThan(0)
+      }
+
+      async function startWithTwoResidences(): Promise<void> {
+        fake.accounts[0].residenceIds = [100, 101]
+        fake.setResidence(1002, 101)
+        await startPlatform()
+      }
+
+      async function startWithTwoAccounts(): Promise<void> {
+        fake.accounts.push({ id: 11, primaryResidenceId: 101, residenceIds: [101] })
+        fake.setResidence(1002, 101)
+        await startPlatform()
+      }
+
+      it('when the residence list is empty though the account has a primary residence', async () => {
+        await startWithTwoResidences()
+        fake.failNext('residences', { status: 200, body: '[]' })
+        await expectZoneTwoKeptUnmarked()
+      })
+
+      it('when a residence in the list has no id', async () => {
+        await startWithTwoResidences()
+        fake.failNext('residences', { status: 200, body: '[{"id":100},{"name":"Home"}]' })
+        await expectZoneTwoKeptUnmarked()
+      })
+
+      it('when the residence list is not a list', async () => {
+        await startWithTwoResidences()
+        fake.failNext('residences', { status: 200, body: '{"id":100}' })
+        await expectZoneTwoKeptUnmarked()
+      })
+
+      it('when a device list is not a list', async () => {
+        await startWithTwoResidences()
+        fake.failNext('devices', { status: 200, body: '{}', path: '/api/Residences/101/iotSwitches' })
+        await expectZoneTwoKeptUnmarked()
+      })
+
+      it('when a listed device has no serial', async () => {
+        await startWithTwoResidences()
+        const { serial: _serial, ...withoutSerial } = fake.devices.get(1002)!
+        fake.failNext('devices', { status: 200, body: JSON.stringify([withoutSerial]), path: '/api/Residences/101/iotSwitches' })
+        await expectZoneTwoKeptUnmarked()
+      })
+
+      it('when an account answer has no id', async () => {
+        await startWithTwoAccounts()
+        fake.failNext('account', { status: 200, body: '{"name":"Home"}', path: '/api/ResidentialAccounts/11' })
+        await expectZoneTwoKeptUnmarked()
+      })
+
+      it('when an account has no residences', async () => {
+        await startWithTwoAccounts()
+        fake.accounts[1].primaryResidenceId = null
+        fake.accounts[1].residenceIds = []
+        await expectZoneTwoKeptUnmarked()
+      })
+
+      it('when a permission names no account or residence', async () => {
+        await startWithTwoAccounts()
+        fake.failNext('permissions', { status: 200, body: '[{"residentialAccountId":10},{"access":"owner"}]' })
+        await expectZoneTwoKeptUnmarked()
+      })
+    })
   })
 })

@@ -36,6 +36,11 @@ export type AccessoryContextShape = {
   connectivity?: boolean
   /** @deprecated Legacy field scrubbed on load — never persisted by current versions. */
   token?: string
+  /**
+   * When a complete discovery first found the device missing from the account
+   * (epoch ms). Cleared when the device is listed again.
+   */
+  missingSince?: number
 }
 
 /** Range a characteristic advertises to HomeKit, as set by `setProps`. */
