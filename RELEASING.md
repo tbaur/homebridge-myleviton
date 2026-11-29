@@ -19,8 +19,7 @@ Releases are fully automated with [release-please](https://github.com/googleapis
 5. Merging the Release PR triggers the `release.yml` workflow, which:
    - creates the `vX.Y.Z` git tag,
    - publishes a GitHub Release with the changelog notes,
-   - runs the `publish` job (build → lint → test → `npm publish` with
-     provenance) on Node 24.
+   - runs the `publish` job (build → lint → type check → test → `npm publish` with provenance) on Node 24.
 
 A release therefore reduces to: merge the code PR(s), approve the Release PR's checks, then merge the Release PR.
 
@@ -49,7 +48,7 @@ This gate arrived with GitHub's [bot-created pull requests change](https://githu
 
 - **Require a pull request before merging** (0 required approvals) — keeps direct pushes off `main` without blocking a solo maintainer.
 - **Block force-pushes and deletions.**
-- **No required status checks.** The Tests workflow runs on every code PR and is visible there, but it is intentionally *not* a hard merge gate. The Release PR's own checks are held for approval, so a required check there would sit unresolved until someone approves it. The `publish` job re-runs build → lint → test before `npm publish`, so releases are still gated on a green build.
+- **No required status checks.** The Tests workflow runs on every code PR and is visible there, but it is intentionally *not* a hard merge gate. The Release PR's own checks are held for approval, so a required check there would sit unresolved until someone approves it. The `publish` job re-runs build → lint → type check → test before `npm publish`, so releases are still gated on a green build.
 
 > Required checks on the Release PR are now possible, because its runs do execute once approved. They would make approval mandatory instead of advisory. Removing the approval step altogether needs a GitHub App or a PAT.
 
@@ -83,7 +82,7 @@ A release happens when the Release PR is merged, not when a code PR is merged. r
 ## Notes
 
 - **PR titles drive releases.** With squash merges, the PR title becomes the commit release-please reads, along with any extra Conventional Commit lines in the squash body (see [Grouped fixes and release timing](#grouped-fixes-and-release-timing)). `chore:`/`docs:`/`ci:` titles intentionally produce no release.
-- **The Release PR's checks wait for approval.** They do not run on their own, and go red if the PR is merged first. See [Approve the Release PR checks](#approve-the-release-pr-checks). The code was already tested on its own PR, and the `publish` job builds, lints and tests again before publishing, so nothing ships untested.
+- **The Release PR's checks wait for approval.** They do not run on their own, and go red if the PR is merged first. See [Approve the Release PR checks](#approve-the-release-pr-checks). The code was already tested on its own PR, and the `publish` job builds, lints, type-checks and tests again before publishing, so nothing ships untested.
 - **Version source of truth** is `.release-please-manifest.json`. The `package.json` version is owned by release-please and is not hand-edited.
 - Behavior is configured in `release-please-config.json`.
 

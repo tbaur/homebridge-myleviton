@@ -18,6 +18,8 @@ import type {
   API,
   Characteristic,
   CharacteristicProps,
+  CharacteristicSetCallback,
+  CharacteristicValue,
   HAP,
   PlatformAccessory as HomebridgePlatformAccessory,
   Service,
@@ -60,6 +62,12 @@ export type HomebridgeAPI = API
 
 /** HAP-NodeJS module handed to plugins as `api.hap`. */
 export type HAPModule = HAP
+
+/**
+ * A HomeKit write listener for `characteristic.on('set', ...)`. HomeKit waits
+ * for `callback`; whatever the listener returns is ignored.
+ */
+export type CharacteristicSetListener = (value: CharacteristicValue, callback: CharacteristicSetCallback) => void
 
 /** HAP-NodeJS Characteristic registry, i.e. the static side of the class. */
 export type HAPCharacteristicRegistry = HAP['Characteristic']

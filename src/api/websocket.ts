@@ -17,7 +17,7 @@ import type { IncomingMessage } from 'http'
 import type { LookupFunction } from 'net'
 import WebSocket from 'ws'
 import { maskToken, createResponsePreview } from '../utils/sanitizers'
-import { parseTimestamp } from '../utils/validators'
+import { isRecord, parseTimestamp } from '../utils/validators'
 import type { WebSocketPayload, DeviceInfo, FrameSender, Logger, LoginResponse } from '../types'
 
 /**
@@ -155,6 +155,20 @@ interface WebSocketLogger {
 }
 
 /**
+ * The text of a WebSocket frame. `ws` hands over a Buffer by default, but an
+ * ArrayBuffer or a list of fragments must not become "[object ArrayBuffer]".
+ */
+export function rawDataToText(data: WebSocket.RawData): string {
+  if (Array.isArray(data)) {
+    return Buffer.concat(data).toString('utf8')
+  }
+  if (Buffer.isBuffer(data)) {
+    return data.toString('utf8')
+  }
+  return Buffer.from(data).toString('utf8')
+}
+
+/**
  * WebSocket connection for real-time updates
  * 
  * Uses native WebSocket (not SockJS) and sends full login response for auth.
@@ -227,7 +241,7 @@ export class LevitonWebSocket {
    */
   private normalizeLogger(logger: WebSocketLogger | Logger): WebSocketLogger {
     if ('debug' in logger && 'info' in logger && 'warn' in logger && 'error' in logger) {
-      return logger as WebSocketLogger
+      return logger
     }
     // Wrap basic logger. Use explicit presence checks rather than
     // `baseLogger.x?.(msg) ?? console.x(msg)`: a successful logging call returns
@@ -459,7 +473,7 @@ export class LevitonWebSocket {
 
     this.ws.on('message', (data: WebSocket.RawData) => {
       this.lastInboundAt = Date.now()
-      this.handleMessage(data.toString())
+      this.handleMessage(rawDataToText(data))
     })
 
     // Pongs are inbound liveness too, even when no device updates are flowing.
@@ -515,18 +529,19 @@ export class LevitonWebSocket {
    * Handle incoming message
    */
   private handleMessage(message: string): void {
-    let data: Record<string, unknown>
+    let parsed: unknown
 
     try {
-      data = JSON.parse(message)
+      parsed = JSON.parse(message)
     } catch {
       this.logger.error(`Failed to parse WebSocket message: ${createResponsePreview(message, 100)}`)
       return
     }
 
-    if (!data || typeof data !== 'object') {
+    if (!isRecord(parsed)) {
       return
     }
+    const data = parsed
 
     // Handle challenge - send FULL login response as token
     if (data.type === MessageType.CHALLENGE) {
@@ -589,6 +604,10 @@ export class LevitonWebSocket {
     if (!notification?.data || !notification.modelId) {
       return
     }
+    const modelId = notification.modelId
+    if (typeof modelId !== 'string' && typeof modelId !== 'number') {
+      return
+    }
 
     const notificationData = notification.data as Record<string, unknown>
     
@@ -596,7 +615,7 @@ export class LevitonWebSocket {
     // into HomeKit — a malformed frame must not push NaN/garbage into a
     // characteristic. Unrecognized or wrong-typed values are simply dropped.
     const payload: WebSocketPayload = {
-      id: String(notification.modelId),
+      id: String(modelId),
     }
 
     if (notificationData.power === 'ON' || notificationData.power === 'OFF') {

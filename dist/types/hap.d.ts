@@ -13,7 +13,7 @@
  * accept, and both were being passed and discarded at runtime. Aliasing means
  * the compiler fails when Homebridge changes instead of when a user does.
  */
-import type { API, Characteristic, CharacteristicProps, HAP, PlatformAccessory as HomebridgePlatformAccessory, Service, WithUUID } from 'homebridge';
+import type { API, Characteristic, CharacteristicProps, CharacteristicSetCallback, CharacteristicValue, HAP, PlatformAccessory as HomebridgePlatformAccessory, Service, WithUUID } from 'homebridge';
 import type { DeviceInfo } from './index';
 /**
  * Accessory context stored on Homebridge platform accessories.
@@ -44,6 +44,11 @@ export type PlatformAccessory = HomebridgePlatformAccessory<AccessoryContextShap
 export type HomebridgeAPI = API;
 /** HAP-NodeJS module handed to plugins as `api.hap`. */
 export type HAPModule = HAP;
+/**
+ * A HomeKit write listener for `characteristic.on('set', ...)`. HomeKit waits
+ * for `callback`; whatever the listener returns is ignored.
+ */
+export type CharacteristicSetListener = (value: CharacteristicValue, callback: CharacteristicSetCallback) => void;
 /** HAP-NodeJS Characteristic registry, i.e. the static side of the class. */
 export type HAPCharacteristicRegistry = HAP['Characteristic'];
 /**

@@ -18,6 +18,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.LevitonWebSocket = exports.DEFAULT_WEBSOCKET_CONFIG = void 0;
 exports.formatDuration = formatDuration;
+exports.rawDataToText = rawDataToText;
 exports.createWebSocket = createWebSocket;
 const dns_1 = require("dns");
 const ws_1 = __importDefault(require("ws"));
@@ -106,6 +107,19 @@ function frameSender(data) {
         return data.dstStart === 0 ? 'cloud' : 'switch';
     }
     return undefined;
+}
+/**
+ * The text of a WebSocket frame. `ws` hands over a Buffer by default, but an
+ * ArrayBuffer or a list of fragments must not become "[object ArrayBuffer]".
+ */
+function rawDataToText(data) {
+    if (Array.isArray(data)) {
+        return Buffer.concat(data).toString('utf8');
+    }
+    if (Buffer.isBuffer(data)) {
+        return data.toString('utf8');
+    }
+    return Buffer.from(data).toString('utf8');
 }
 /**
  * WebSocket connection for real-time updates
@@ -386,7 +400,7 @@ class LevitonWebSocket {
         });
         this.ws.on('message', (data) => {
             this.lastInboundAt = Date.now();
-            this.handleMessage(data.toString());
+            this.handleMessage(rawDataToText(data));
         });
         // Pongs are inbound liveness too, even when no device updates are flowing.
         this.ws.on('pong', () => {
@@ -435,17 +449,18 @@ class LevitonWebSocket {
      * Handle incoming message
      */
     handleMessage(message) {
-        let data;
+        let parsed;
         try {
-            data = JSON.parse(message);
+            parsed = JSON.parse(message);
         }
         catch {
             this.logger.error(`Failed to parse WebSocket message: ${(0, sanitizers_1.createResponsePreview)(message, 100)}`);
             return;
         }
-        if (!data || typeof data !== 'object') {
+        if (!(0, validators_1.isRecord)(parsed)) {
             return;
         }
+        const data = parsed;
         // Handle challenge - send FULL login response as token
         if (data.type === MessageType.CHALLENGE) {
             this.logger.debug(`Received challenge, responding with full login token`);
@@ -503,12 +518,16 @@ class LevitonWebSocket {
         if (!notification?.data || !notification.modelId) {
             return;
         }
+        const modelId = notification.modelId;
+        if (typeof modelId !== 'string' && typeof modelId !== 'number') {
+            return;
+        }
         const notificationData = notification.data;
         // Build payload. Validate each field at this trust boundary before it flows
         // into HomeKit — a malformed frame must not push NaN/garbage into a
         // characteristic. Unrecognized or wrong-typed values are simply dropped.
         const payload = {
-            id: String(notification.modelId),
+            id: String(modelId),
         };
         if (notificationData.power === 'ON' || notificationData.power === 'OFF') {
             payload.power = notificationData.power;

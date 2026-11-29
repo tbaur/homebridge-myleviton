@@ -67,7 +67,7 @@ function levelSinks(log: LogTarget, level: LogLevel): Record<LogLevel, LogFn> {
     }
   }
 
-  const write = log as LogFn
+  const write = log
   return {
     debug: write,
     info: write,

@@ -23,6 +23,7 @@ Thank you for your interest in contributing! This guide will help you get starte
 npm test              # Run all tests with coverage
 npm run lint          # Check code style
 npm run lint:fix      # Auto-fix style issues
+npm run typecheck     # Strict type check of src and tests
 ```
 
 ### Code Style
@@ -41,7 +42,7 @@ npm run lint:fix      # Auto-fix style issues
 2. Make your changes
 3. Add/update tests
 4. Ensure all tests pass: `npm test`
-5. Ensure linting passes: `npm run lint`
+5. Ensure linting and type checks pass: `npm run lint` and `npm run typecheck`
 6. Commit with a descriptive message
 
 ### Commit Messages
@@ -58,8 +59,8 @@ Example: `feat: add support for new dimmer model XYZ`
 ## Pull Request Process
 
 1. Update documentation if needed
-2. Update CHANGELOG.md with your changes
-3. Ensure CI passes (tests, linting)
+2. Leave CHANGELOG.md alone: release-please writes it from the PR title (see RELEASING.md)
+3. Ensure CI passes (tests, linting, type checks)
 4. Request review from maintainers
 
 ### PR Checklist

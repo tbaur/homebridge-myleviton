@@ -87,13 +87,13 @@ describeWithSqlite('PagerDutySignals', () => {
     nowSpy.mockReturnValue(2_000)
     signals.write('cloud-offline', { active: true, severity: 'critical', summary: 'Cloud is offline' })
 
-    expect(readRows()[0].updated_at).toBe(1_000)
+    expect(readRows()[0]?.updated_at).toBe(1_000)
   })
 
   it('stores a newline in a summary as a space', () => {
     signals.write('cloud-offline', { active: true, severity: 'critical', summary: 'Cloud\nis offline' })
 
-    expect(readRows()[0].summary).toBe('Cloud is offline')
+    expect(readRows()[0]?.summary).toBe('Cloud is offline')
   })
 
   it('creates nothing and warns once when node:sqlite is unavailable', () => {

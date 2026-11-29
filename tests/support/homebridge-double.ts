@@ -196,6 +196,8 @@ export function homekitWrite(characteristic: FakeCharacteristic, value: unknown)
   if (typeof checked === 'number') {
     const { minValue, maxValue } = characteristic.props
     if ((minValue !== undefined && checked < minValue) || (maxValue !== undefined && checked > maxValue)) {
+      // hap-nodejs rejects with the numeric HAPStatus, not an Error.
+      // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors
       return Promise.reject(HAP_STATUS.INVALID_VALUE_IN_REQUEST)
     }
   }
@@ -211,6 +213,8 @@ export function homekitWrite(characteristic: FakeCharacteristic, value: unknown)
       }
       answered = true
       if (error) {
+        // hap-nodejs rejects with the numeric HAPStatus, not an Error.
+        // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors
         reject(hapStatusOf(error))
         return
       }
@@ -297,7 +301,8 @@ export interface HomebridgeDouble {
  * is registered, updated or unregistered, and again at shutdown.
  */
 export function createHomebridgeDouble(storagePath: string, cache: CachedAccessory[] = []): HomebridgeDouble {
-  const events = new EventEmitter()
+  // The platform's listeners, by event. Kept typed so launch() can wait on them.
+  const listeners = new Map<string, Array<(...args: unknown[]) => unknown>>()
   const lines: LogLine[] = []
   const accessories: FakePlatformAccessory[] = cache.map(reviveAccessory)
   const updates: FakePlatformAccessory[][] = []
@@ -319,7 +324,7 @@ export function createHomebridgeDouble(storagePath: string, cache: CachedAccesso
     platformAccessory: FakePlatformAccessory,
     user: { storagePath: () => storagePath },
     on(event: string, handler: (...args: unknown[]) => unknown) {
-      events.on(event, handler)
+      listeners.set(event, [...(listeners.get(event) ?? []), handler])
       return api
     },
     registerPlatform: () => undefined,
@@ -350,14 +355,16 @@ export function createHomebridgeDouble(storagePath: string, cache: CachedAccesso
     accessories,
     updates,
     async launch() {
-      await Promise.all(events.listeners('didFinishLaunching').map(listener => listener()))
+      await Promise.all((listeners.get('didFinishLaunching') ?? []).map(async listener => {
+        await listener()
+      }))
     },
     shutdown() {
       save()
-      for (const listener of events.listeners('shutdown')) {
+      for (const listener of listeners.get('shutdown') ?? []) {
         listener()
       }
-      events.removeAllListeners()
+      listeners.clear()
       return saved
     },
   }

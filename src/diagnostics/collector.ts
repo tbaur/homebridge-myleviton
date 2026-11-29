@@ -247,7 +247,7 @@ export class DiagnosticsCollector {
     const clamped = Math.min(100, Math.max(0, p))
     const rank = Math.ceil((clamped / 100) * sorted.length)
     const index = Math.min(sorted.length - 1, Math.max(0, rank - 1))
-    return sorted[index]
+    return sorted[index] ?? 0
   }
 
   /**

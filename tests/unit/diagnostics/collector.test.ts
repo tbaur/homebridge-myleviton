@@ -49,7 +49,7 @@ const makeReaders = (): MutableReaders => {
       isConnected: true,
       isConnecting: false,
       isClosed: false,
-      lastEventAgeSec: 2 as number | null,
+      lastEventAgeSec: 2,
       subscribed: 3,
     } as MutableReaders['ws']['value'],
   }

@@ -68,7 +68,7 @@ describe('config.schema.json', () => {
     (field) => {
       const prop = schema.schema.properties[field]
       expect(prop).toBeDefined()
-      expect(prop.type).toBe('string')
+      expect(prop?.type).toBe('string')
     },
   )
 

@@ -15,10 +15,8 @@ import {
 } from '../../src/platform/leviton-signals'
 import type { SignalWriter } from '../../src/platform/leviton-signals'
 
-const createWriter = () => {
-  const writer = { write: jest.fn(), close: jest.fn() }
-  return writer as typeof writer & SignalWriter
-}
+// `satisfies` checks the shape and keeps the mocks' own types for the tests.
+const createWriter = () => ({ write: jest.fn(), close: jest.fn() }) satisfies SignalWriter
 
 /** The last state written for one signal, or undefined if it was never written. */
 const lastState = (writer: ReturnType<typeof createWriter>, signal: string) => {

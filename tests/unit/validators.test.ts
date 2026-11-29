@@ -6,6 +6,7 @@
  */
 
 import {
+  isRecord,
   readDeviceState,
   validateEmail,
   validatePassword,
@@ -48,7 +49,7 @@ describe('validatePassword', () => {
   it('should reject invalid passwords', () => {
     expect(() => validatePassword('')).toThrow(ValidationError)
     expect(() => validatePassword(null)).toThrow(ValidationError)
-    expect(() => validatePassword(123 as unknown as string)).toThrow(ValidationError)
+    expect(() => validatePassword(123)).toThrow(ValidationError)
   })
 
   it('should reject overly long passwords', () => {
@@ -135,7 +136,7 @@ describe('validateBrightness', () => {
     expect(() => validateBrightness(101)).toThrow(ValidationError)
     expect(() => validateBrightness(NaN)).toThrow(ValidationError)
     expect(() => validateBrightness(Infinity)).toThrow(ValidationError)
-    expect(() => validateBrightness('50' as unknown as number)).toThrow(ValidationError)
+    expect(() => validateBrightness('50')).toThrow(ValidationError)
   })
 })
 
@@ -298,5 +299,18 @@ describe('validateConfig', () => {
     const result = validateConfig(input)
     expect(result.diagnosticsInterval).toBe(30)
     expect(input.diagnosticsInterval).toBe(5)
+  })
+})
+
+describe('isRecord', () => {
+  it('accepts a plain object', () => {
+    expect(isRecord({})).toBe(true)
+    expect(isRecord({ type: 'status' })).toBe(true)
+  })
+
+  it('refuses null, arrays and other JSON values', () => {
+    for (const value of [null, undefined, [], [1], 'text', 5, true]) {
+      expect(isRecord(value)).toBe(false)
+    }
   })
 })

@@ -160,6 +160,11 @@ export interface DeviceStateRead {
   motion?: boolean
 }
 
+/** True for a plain JSON object (not null and not an array). */
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
 /**
  * Reads the state fields of a Leviton status answer (REST), keeping only
  * well-formed values, as the WebSocket path does for pushes. `invalid` names

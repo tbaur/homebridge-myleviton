@@ -64,7 +64,9 @@ const leviton_signals_1 = require("./platform/leviton-signals");
  */
 function readPluginVersion() {
     try {
-        return require('../package.json').version || 'unknown';
+        const pkg = require('../package.json');
+        const version = (0, validators_1.isRecord)(pkg) ? pkg.version : undefined;
+        return typeof version === 'string' && version !== '' ? version : 'unknown';
     }
     catch {
         return 'unknown';
@@ -195,7 +197,7 @@ function countOf(count, one, many) {
 }
 /** A serial as the plugin compares it: trimmed and upper case. */
 function normalizeSerial(serial) {
-    return String(serial ?? '').trim().toUpperCase();
+    return typeof serial === 'string' || typeof serial === 'number' ? String(serial).trim().toUpperCase() : '';
 }
 /** The strings in a config list, in upper case; anything else in it, or a value that is not a list, is skipped. */
 function upperCaseStrings(value) {
@@ -381,12 +383,21 @@ class LevitonDecoraSmartPlatform {
                 log: { warn: (msg) => this.log.warn(msg) },
             });
         }
-        // Initialize on Homebridge launch
+        // Initialize on Homebridge launch. Homebridge ignores what the listener
+        // returns; the promise never rejects, and test doubles wait on it.
+        // eslint-disable-next-line @typescript-eslint/no-misused-promises
         api.on('didFinishLaunching', async () => {
-            this.signals?.start();
-            await this.initialize();
-            if (this.discoveryComplete) {
-                this.startDiagnostics();
+            try {
+                this.signals?.start();
+                await this.initialize();
+                if (this.discoveryComplete) {
+                    this.startDiagnostics();
+                }
+            }
+            catch (err) {
+                // initialize() handles its own failures; this keeps anything else
+                // from becoming an unhandled rejection that stops Homebridge.
+                this.log.error(`Startup failed: ${(0, sanitizers_1.sanitizeError)(err)}`);
             }
         });
         // Cleanup on shutdown
@@ -1665,19 +1676,22 @@ class LevitonDecoraSmartPlatform {
         }
     }
     /**
-     * Creates the On set handler
+     * Creates the On set handler. HAP ignores what a set handler returns; the
+     * returned promise resolves when the write is finished, never rejects, and
+     * lets tests wait for the write.
      */
-    // HAP-NodeJS set handlers are loosely typed; narrow at the implementation boundary.
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     createPowerSetter(device) {
+        // eslint-disable-next-line @typescript-eslint/no-misused-promises
         return (value, callback) => this.queueDeviceWrite(device, { power: value ? POWER_ON : POWER_OFF }, callback);
     }
     /**
-     * Creates the Brightness (or fan RotationSpeed) set handler
+     * Creates the Brightness (or fan RotationSpeed) set handler. HAP has already
+     * checked that the value is a number in the characteristic's range.
      */
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     createLevelSetter(device) {
-        return (value, callback) => this.queueDeviceWrite(device, { level: value }, callback);
+        // Returns a promise that never rejects, as createPowerSetter does.
+        // eslint-disable-next-line @typescript-eslint/no-misused-promises
+        return (value, callback) => this.queueDeviceWrite(device, { level: Number(value) }, callback);
     }
     /**
      * Adds a HomeKit write to the device's pending request, starting one if
@@ -1922,7 +1936,10 @@ class LevitonDecoraSmartPlatform {
         });
         let onAbort = () => { };
         const cancelled = new Promise((_, reject) => {
-            onAbort = () => reject(controller.signal.reason);
+            onAbort = () => {
+                const reason = controller.signal.reason;
+                reject(reason instanceof Error ? reason : new Error('HomeKit write cancelled'));
+            };
             controller.signal.addEventListener('abort', onAbort, { once: true });
         });
         const pending = operation(controller.signal);
@@ -1991,7 +2008,13 @@ class LevitonDecoraSmartPlatform {
             };
             const onAbort = () => {
                 this.signInWaiters.delete(waiter);
-                reject(signal.reason instanceof errors_1.TimeoutError ? new Error(`${NOT_SIGNED_IN_MESSAGE}: the sign-in did not finish in time`) : signal.reason);
+                const reason = signal.reason;
+                if (reason instanceof errors_1.TimeoutError) {
+                    reject(new Error(`${NOT_SIGNED_IN_MESSAGE}: the sign-in did not finish in time`));
+                }
+                else {
+                    reject(reason instanceof Error ? reason : new Error(NOT_SIGNED_IN_MESSAGE));
+                }
             };
             if (signal.aborted) {
                 onAbort();
@@ -2483,11 +2506,11 @@ class LevitonDecoraSmartPlatform {
         }
         const workerCount = Math.min(POLL_DEVICE_CONCURRENCY, pollTargets.length);
         let nextIndex = 0;
+        // Workers share one index, so fan-out stays bounded while requests run in parallel.
+        const takeNextTarget = () => pollTargets[nextIndex++];
         const workers = Array.from({ length: workerCount }, async () => {
-            // Shared index keeps worker fan-out bounded while still parallelizing requests.
-            while (nextIndex < pollTargets.length) {
-                const currentIndex = nextIndex++;
-                await pollSingleDevice(pollTargets[currentIndex]);
+            for (let target = takeNextTarget(); target !== undefined; target = takeNextTarget()) {
+                await pollSingleDevice(target);
             }
         });
         await Promise.all(workers);

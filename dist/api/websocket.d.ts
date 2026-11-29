@@ -12,6 +12,7 @@
  * 3. Include Origin header for authentication
  */
 import { type LookupAddress, type LookupOptions } from 'dns';
+import WebSocket from 'ws';
 import type { WebSocketPayload, DeviceInfo, Logger, LoginResponse } from '../types';
 /**
  * WebSocket configuration
@@ -60,6 +61,11 @@ interface WebSocketLogger {
     warn: (message: string) => void;
     error: (message: string) => void;
 }
+/**
+ * The text of a WebSocket frame. `ws` hands over a Buffer by default, but an
+ * ArrayBuffer or a list of fragments must not become "[object ArrayBuffer]".
+ */
+export declare function rawDataToText(data: WebSocket.RawData): string;
 /**
  * WebSocket connection for real-time updates
  *

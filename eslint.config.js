@@ -4,12 +4,15 @@
  * Licensed under the Apache License, Version 2.0
  * See LICENSE file for full license text
  *
- * ESLint configuration for homebridge-myleviton
- * Uses ESLint 9 flat config format
+ * ESLint configuration for homebridge-myleviton (flat config).
+ * TypeScript files are linted with type information from tsconfig.test.json.
  */
 const globals = require('globals')
 const tsParser = require('@typescript-eslint/parser')
 const tsPlugin = require('@typescript-eslint/eslint-plugin')
+
+const typeCheckedRules = tsPlugin.configs['flat/recommended-type-checked-only']
+  .find(config => config.name === 'typescript-eslint/recommended-type-checked-only').rules
 
 module.exports = [
   {
@@ -70,7 +73,9 @@ module.exports = [
       sourceType: 'module',
       parser: tsParser,
       parserOptions: {
-        project: null, // Don't require tsconfig for basic linting
+        // Covers src and tests, so type-aware rules work in both.
+        project: './tsconfig.test.json',
+        tsconfigRootDir: __dirname,
       },
       globals: {
         ...globals.node,
@@ -81,9 +86,13 @@ module.exports = [
       '@typescript-eslint': tsPlugin,
     },
     rules: {
+      // Type-aware rules: floating promises, unsafe any, misused promises, and more.
+      ...typeCheckedRules,
+      '@typescript-eslint/switch-exhaustiveness-check': ['error', { considerDefaultExhaustiveForUnions: true }],
+
       // TypeScript-specific rules
       '@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_', varsIgnorePattern: '^_' }],
-      '@typescript-eslint/no-explicit-any': 'warn',
+      '@typescript-eslint/no-explicit-any': 'error',
       '@typescript-eslint/explicit-function-return-type': 'off',
       '@typescript-eslint/explicit-module-boundary-types': 'off',
       '@typescript-eslint/no-non-null-assertion': 'off',
@@ -95,6 +104,19 @@ module.exports = [
       'semi': ['error', 'never'],
       'quotes': ['error', 'single', { avoidEscape: true, allowTemplateLiterals: true }],
       'comma-dangle': ['error', 'always-multiline'],
+    },
+  },
+  {
+    // Jest mocks and require() are typed `any`, so these rules would flag
+    // almost every mock. Tests still type-check under strict tsc, and every
+    // other type-aware rule (floating promises and so on) still applies.
+    files: ['tests/**/*.ts'],
+    rules: {
+      '@typescript-eslint/no-unsafe-argument': 'off',
+      '@typescript-eslint/no-unsafe-assignment': 'off',
+      '@typescript-eslint/no-unsafe-call': 'off',
+      '@typescript-eslint/no-unsafe-member-access': 'off',
+      '@typescript-eslint/no-unsafe-return': 'off',
     },
   },
 ]
