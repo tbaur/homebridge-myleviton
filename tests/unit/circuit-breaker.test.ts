@@ -5,17 +5,13 @@
  * See LICENSE file for full license text
  */
 
-import { 
-  CircuitBreaker, 
-  CircuitState, 
-  getCircuitBreaker, 
-  resetGlobalCircuitBreaker, 
+import {
+  CircuitBreaker,
+  CircuitState,
 } from '../../src/api/circuit-breaker'
-import { CircuitBreakerError } from '../../src/errors'
 
 describe('CircuitBreaker', () => {
   beforeEach(() => {
-    resetGlobalCircuitBreaker()
     jest.useFakeTimers()
   })
 
@@ -173,65 +169,6 @@ describe('CircuitBreaker', () => {
     })
   })
 
-  describe('execute', () => {
-    it('should execute function when closed', async () => {
-      const breaker = new CircuitBreaker()
-      const fn = jest.fn().mockResolvedValue('result')
-      
-      const result = await breaker.execute(fn)
-      
-      expect(result).toBe('result')
-      expect(fn).toHaveBeenCalled()
-    })
-
-    it('should record success on success', async () => {
-      const breaker = new CircuitBreaker({ failureThreshold: 2 })
-      const fn = jest.fn().mockResolvedValue('result')
-      
-      // Create some failures first
-      breaker.recordFailure()
-      
-      await breaker.execute(fn)
-      
-      // Success should have cleaned up failures
-      const status = breaker.getStatus()
-      expect(status.state).toBe(CircuitState.CLOSED)
-    })
-
-    it('should record failure on error', async () => {
-      const breaker = new CircuitBreaker({ failureThreshold: 2 })
-      const fn = jest.fn().mockRejectedValue(new Error('failed'))
-      
-      await expect(breaker.execute(fn)).rejects.toThrow('failed')
-      await expect(breaker.execute(fn)).rejects.toThrow('failed')
-      
-      expect(breaker.state).toBe(CircuitState.OPEN)
-    })
-
-    it('should throw CircuitBreakerError when open', async () => {
-      const breaker = new CircuitBreaker({ failureThreshold: 1 })
-      const fn = jest.fn().mockResolvedValue('result')
-      
-      breaker.recordFailure()
-      
-      await expect(breaker.execute(fn)).rejects.toThrow(CircuitBreakerError)
-      expect(fn).not.toHaveBeenCalled()
-    })
-  })
-
-  describe('wrap', () => {
-    it('should wrap function with circuit breaker', async () => {
-      const breaker = new CircuitBreaker({ failureThreshold: 1 })
-      const fn = jest.fn().mockResolvedValue('result')
-      const wrapped = breaker.wrap(fn)
-      
-      const result = await wrapped('arg1', 'arg2')
-      
-      expect(result).toBe('result')
-      expect(fn).toHaveBeenCalledWith('arg1', 'arg2')
-    })
-  })
-
   describe('reset', () => {
     it('should reset all state', () => {
       const breaker = new CircuitBreaker({ failureThreshold: 1 })
@@ -317,22 +254,4 @@ describe('CircuitBreaker', () => {
       expect(onStateChange).not.toHaveBeenCalled()
     })
   })
-
-  describe('global circuit breaker', () => {
-    it('should return same instance', () => {
-      const breaker1 = getCircuitBreaker()
-      const breaker2 = getCircuitBreaker()
-      
-      expect(breaker1).toBe(breaker2)
-    })
-
-    it('should reset properly', () => {
-      const breaker1 = getCircuitBreaker()
-      resetGlobalCircuitBreaker()
-      const breaker2 = getCircuitBreaker()
-      
-      expect(breaker1).not.toBe(breaker2)
-    })
-  })
 })
-

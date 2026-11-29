@@ -150,7 +150,9 @@ Real-time device updates with auto-reconnection.
 | `close()` | Close connection |
 | `updateLoginResponse(loginResponse)` | Update auth after token refresh |
 | `forceReconnect()` | Close and reconnect (e.g. after token refresh) |
-| `isConnected()` | Check connection status |
+| `pause()` | Close and stay disconnected until `forceReconnect()` (used while Leviton rejects the sign-in) |
+| `isConnected` | Whether the socket is open (getter); can be true before Leviton sends `ready` |
+| `getStatus()` | Connection state for diagnostics |
 
 ### src/ - TypeScript Modules
 
@@ -160,18 +162,13 @@ Reusable utility modules with full type safety.
 ```typescript
 LevitonError (base)
 ├── AuthenticationError
-├── TokenExpiredError
 ├── RateLimitError
-├── DeviceOfflineError
-├── DeviceNotFoundError
-├── CircuitBreakerError
 ├── NetworkError
-├── TimeoutError
+│   └── TimeoutError
 ├── ApiParseError
 ├── ApiResponseError
 ├── ConfigurationError
-├── ValidationError
-└── WebSocketError
+└── ValidationError
 ```
 
 **API Components** (`src/api/`):
@@ -180,7 +177,7 @@ LevitonError (base)
 - `rate-limiter.ts` - Token bucket algorithm
 - `circuit-breaker.ts` - Failure protection
 - `cache.ts` - TTL/LRU response cache
-- `request-queue.ts` - Priority queue with deduplication
+- `request-queue.ts` - Shares one in-flight request among callers asking for the same resource
 
 **Diagnostics** (`src/diagnostics/`):
 - `collector.ts` - `DiagnosticsCollector`: opt-in (`diagnosticsInterval`) health heartbeats (per-interval deltas + gauges), cumulative boot/shutdown snapshots, p50/p95 API latency, and degraded/recovered health rollup. Logs/JSON only; never surfaced in HomeKit.
@@ -361,7 +358,7 @@ For log aggregation tools:
 
 Output format:
 ```json
-{"timestamp":"2026-01-01T12:00:00.000Z","level":"info","message":"...","correlationId":"abc123"}
+{"timestamp":"2026-01-01T12:00:00.000Z","level":"info","message":"..."}
 ```
 
 ### Common Issues

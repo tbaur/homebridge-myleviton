@@ -7,7 +7,7 @@
  * @fileoverview Centralized retry logic with configurable policies
  */
 
-import { isRetryableError, getErrorCode, RateLimitError } from '../errors'
+import { NetworkError, RateLimitError } from '../errors'
 import type { RetryPolicy } from '../types'
 
 /**
@@ -18,29 +18,6 @@ export const DEFAULT_RETRY_POLICY: RetryPolicy = {
   baseDelay: 1000,
   maxDelay: 30000,
   backoffMultiplier: 2,
-  retryableErrors: ['AUTH_ERROR', 'TOKEN_EXPIRED', 'NETWORK_ERROR', 'TIMEOUT', 'RATE_LIMITED'],
-}
-
-/**
- * Aggressive retry policy for critical operations
- */
-export const AGGRESSIVE_RETRY_POLICY: RetryPolicy = {
-  maxAttempts: 5,
-  baseDelay: 500,
-  maxDelay: 60000,
-  backoffMultiplier: 2,
-  retryableErrors: ['AUTH_ERROR', 'TOKEN_EXPIRED', 'NETWORK_ERROR', 'TIMEOUT', 'RATE_LIMITED', 'API_ERROR'],
-}
-
-/**
- * Conservative retry policy for non-critical operations
- */
-export const CONSERVATIVE_RETRY_POLICY: RetryPolicy = {
-  maxAttempts: 2,
-  baseDelay: 2000,
-  maxDelay: 10000,
-  backoffMultiplier: 1.5,
-  retryableErrors: ['NETWORK_ERROR', 'TIMEOUT'],
 }
 
 /**
@@ -81,7 +58,6 @@ export async function withRetry<T>(
     baseDelay,
     maxDelay,
     backoffMultiplier,
-    retryableErrors,
     onRetry,
     shouldRetry,
   } = { ...DEFAULT_RETRY_POLICY, ...policy }
@@ -93,13 +69,9 @@ export async function withRetry<T>(
       return await fn()
     } catch (error) {
       lastError = error as Error
-      const errorCode = getErrorCode(error)
-      
-      // Check if error is retryable. A custom predicate, when provided, takes
-      // full precedence over the default code-based matching.
-      const isRetryable = shouldRetry
-        ? shouldRetry(error)
-        : isRetryableError(error) || retryableErrors.includes(errorCode)
+
+      // Without a predicate only network failures and timeouts are retried.
+      const isRetryable = shouldRetry ? shouldRetry(error) : error instanceof NetworkError
       
       if (!isRetryable || attempt === maxAttempts) {
         throw error
@@ -124,84 +96,3 @@ export async function withRetry<T>(
 
   throw lastError!
 }
-
-/**
- * Create a retryable version of a function
- */
-export function makeRetryable<T extends unknown[], R>(
-  fn: (...args: T) => Promise<R>,
-  policy: Partial<RetryPolicy> = {},
-): (...args: T) => Promise<R> {
-  return (...args: T) => withRetry(() => fn(...args), policy)
-}
-
-/**
- * Retry with timeout
- */
-export async function withRetryAndTimeout<T>(
-  fn: () => Promise<T>,
-  timeoutMs: number,
-  policy: Partial<RetryPolicy> = {},
-): Promise<T> {
-  return withRetry(async () => {
-    let timeoutId: ReturnType<typeof setTimeout> | undefined
-    const timeoutPromise = new Promise<never>((_, reject) => {
-      timeoutId = setTimeout(() => reject(new Error(`Operation timed out after ${timeoutMs}ms`)), timeoutMs)
-    })
-    try {
-      return await Promise.race([fn(), timeoutPromise])
-    } finally {
-      if (timeoutId) {
-        clearTimeout(timeoutId)
-      }
-    }
-  }, policy)
-}
-
-/**
- * Context for retry operations (for logging)
- */
-export interface RetryContext {
-  operation: string
-  attempt: number
-  maxAttempts: number
-  error?: Error
-  delay?: number
-}
-
-/**
- * Execute with retry and context logging
- */
-export async function withRetryContext<T>(
-  operation: string,
-  fn: () => Promise<T>,
-  policy: Partial<RetryPolicy> = {},
-  logger?: (context: RetryContext) => void,
-): Promise<T> {
-  const mergedPolicy: RetryPolicy = { ...DEFAULT_RETRY_POLICY, ...policy }
-  
-  const policyWithLogging: RetryPolicy = {
-    ...mergedPolicy,
-    onRetry: (attempt, error) => {
-      const delay = calculateBackoffDelay(
-        attempt,
-        mergedPolicy.baseDelay,
-        mergedPolicy.maxDelay,
-        mergedPolicy.backoffMultiplier,
-      )
-      
-      logger?.({
-        operation,
-        attempt,
-        maxAttempts: mergedPolicy.maxAttempts,
-        error,
-        delay,
-      })
-      
-      mergedPolicy.onRetry?.(attempt, error)
-    },
-  }
-
-  return withRetry(fn, policyWithLogging)
-}
-

@@ -54,7 +54,7 @@ module.exports = {
   collectCoverageFrom: [
     'src/**/*.ts',
     '!src/**/*.d.ts',
-    '!src/**/index.ts', // Re-export files
+    '!src/index.ts', // Re-exports only
   ],
   
   // Test file patterns

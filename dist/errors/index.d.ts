@@ -35,14 +35,6 @@ export declare class AuthenticationError extends LevitonError {
     });
 }
 /**
- * Token expired error - specific case of auth error
- */
-export declare class TokenExpiredError extends AuthenticationError {
-    constructor(message?: string, options?: {
-        cause?: Error;
-    });
-}
-/**
  * Rate limiting errors (429)
  */
 export declare class RateLimitError extends LevitonError {
@@ -53,42 +45,6 @@ export declare class RateLimitError extends LevitonError {
     constructor(message?: string, retryAfter?: number, options?: {
         cause?: Error;
     });
-}
-/**
- * Device offline/unreachable errors
- */
-export declare class DeviceOfflineError extends LevitonError {
-    readonly code = "DEVICE_OFFLINE";
-    readonly isRetryable = false;
-    readonly deviceId: string;
-    readonly deviceName?: string;
-    constructor(deviceId: string, deviceName?: string, options?: {
-        cause?: Error;
-    });
-}
-/**
- * Device not found errors
- */
-export declare class DeviceNotFoundError extends LevitonError {
-    readonly code = "DEVICE_NOT_FOUND";
-    readonly isRetryable = false;
-    readonly httpStatus = 404;
-    readonly deviceId: string;
-    constructor(deviceId: string, options?: {
-        cause?: Error;
-    });
-}
-/**
- * Circuit breaker open errors
- */
-export declare class CircuitBreakerError extends LevitonError {
-    readonly code = "CIRCUIT_OPEN";
-    readonly isRetryable = true;
-    readonly resetTime: Date;
-    constructor(resetTimeMs: number, options?: {
-        cause?: Error;
-    });
-    get retryAfterMs(): number;
 }
 /**
  * Network/connectivity errors
@@ -158,26 +114,7 @@ export declare class ValidationError extends LevitonError {
     });
 }
 /**
- * WebSocket connection errors
- */
-export declare class WebSocketError extends LevitonError {
-    readonly code = "WEBSOCKET_ERROR";
-    readonly isRetryable = true;
-    readonly closeCode?: number;
-    constructor(message: string, closeCode?: number, options?: {
-        cause?: Error;
-    });
-}
-/**
  * Error factory for creating appropriate error types from API responses
  */
 export declare function createApiError(httpStatus: number, statusText: string, responseBody?: string): LevitonError;
-/**
- * Check if an error is retryable
- */
-export declare function isRetryableError(error: unknown): boolean;
-/**
- * Get error code from any error
- */
-export declare function getErrorCode(error: unknown): string;
 //# sourceMappingURL=index.d.ts.map

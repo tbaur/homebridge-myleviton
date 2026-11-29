@@ -127,11 +127,6 @@ export declare class LevitonWebSocket {
      */
     pause(): void;
     /**
-     * Legacy method for compatibility - prefer updateLoginResponse
-     * @deprecated Use updateLoginResponse instead
-     */
-    updateToken(token: string): void;
-    /**
      * Connect to WebSocket
      */
     connect(): void;

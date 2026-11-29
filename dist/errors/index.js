@@ -8,10 +8,8 @@
  * @fileoverview Structured error hierarchy for better error handling
  */
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.WebSocketError = exports.ValidationError = exports.ConfigurationError = exports.ApiResponseError = exports.ApiParseError = exports.TimeoutError = exports.NetworkError = exports.CircuitBreakerError = exports.DeviceNotFoundError = exports.DeviceOfflineError = exports.RateLimitError = exports.TokenExpiredError = exports.AuthenticationError = exports.LevitonError = void 0;
+exports.ValidationError = exports.ConfigurationError = exports.ApiResponseError = exports.ApiParseError = exports.TimeoutError = exports.NetworkError = exports.RateLimitError = exports.AuthenticationError = exports.LevitonError = void 0;
 exports.createApiError = createApiError;
-exports.isRetryableError = isRetryableError;
-exports.getErrorCode = getErrorCode;
 const sanitizers_1 = require("../utils/sanitizers");
 /**
  * Base error class for all Leviton plugin errors
@@ -58,16 +56,6 @@ class AuthenticationError extends LevitonError {
 }
 exports.AuthenticationError = AuthenticationError;
 /**
- * Token expired error - specific case of auth error
- */
-class TokenExpiredError extends AuthenticationError {
-    constructor(message = 'Authentication token has expired', options) {
-        super(message, options);
-        this.code = 'TOKEN_EXPIRED';
-    }
-}
-exports.TokenExpiredError = TokenExpiredError;
-/**
  * Rate limiting errors (429)
  */
 class RateLimitError extends LevitonError {
@@ -81,52 +69,6 @@ class RateLimitError extends LevitonError {
     }
 }
 exports.RateLimitError = RateLimitError;
-/**
- * Device offline/unreachable errors
- */
-class DeviceOfflineError extends LevitonError {
-    code = 'DEVICE_OFFLINE';
-    isRetryable = false;
-    deviceId;
-    deviceName;
-    constructor(deviceId, deviceName, options) {
-        super(`Device ${deviceName || deviceId} is offline or unreachable`, options);
-        this.deviceId = deviceId;
-        this.deviceName = deviceName;
-    }
-}
-exports.DeviceOfflineError = DeviceOfflineError;
-/**
- * Device not found errors
- */
-class DeviceNotFoundError extends LevitonError {
-    code = 'DEVICE_NOT_FOUND';
-    isRetryable = false;
-    httpStatus = 404;
-    deviceId;
-    constructor(deviceId, options) {
-        super(`Device ${deviceId} not found`, options);
-        this.deviceId = deviceId;
-    }
-}
-exports.DeviceNotFoundError = DeviceNotFoundError;
-/**
- * Circuit breaker open errors
- */
-class CircuitBreakerError extends LevitonError {
-    code = 'CIRCUIT_OPEN';
-    isRetryable = true;
-    resetTime;
-    constructor(resetTimeMs, options) {
-        const resetTime = new Date(Date.now() + resetTimeMs);
-        super(`Circuit breaker is open. Service unavailable until ${resetTime.toISOString()}`, options);
-        this.resetTime = resetTime;
-    }
-    get retryAfterMs() {
-        return Math.max(0, this.resetTime.getTime() - Date.now());
-    }
-}
-exports.CircuitBreakerError = CircuitBreakerError;
 /**
  * Network/connectivity errors
  */
@@ -213,19 +155,6 @@ class ValidationError extends LevitonError {
 }
 exports.ValidationError = ValidationError;
 /**
- * WebSocket connection errors
- */
-class WebSocketError extends LevitonError {
-    code = 'WEBSOCKET_ERROR';
-    isRetryable = true;
-    closeCode;
-    constructor(message, closeCode, options) {
-        super(message, options);
-        this.closeCode = closeCode;
-    }
-}
-exports.WebSocketError = WebSocketError;
-/**
  * Error factory for creating appropriate error types from API responses
  */
 function createApiError(httpStatus, statusText, responseBody) {
@@ -241,35 +170,5 @@ function createApiError(httpStatus, statusText, responseBody) {
         default:
             return new ApiResponseError(httpStatus, statusText, responseBody);
     }
-}
-/**
- * Check if an error is retryable
- */
-function isRetryableError(error) {
-    if (error instanceof LevitonError) {
-        return error.isRetryable;
-    }
-    // Network errors from fetch are generally retryable
-    if (error instanceof Error) {
-        const message = error.message.toLowerCase();
-        return (message.includes('network') ||
-            message.includes('timeout') ||
-            message.includes('econnreset') ||
-            message.includes('enotfound') ||
-            message.includes('socket hang up'));
-    }
-    return false;
-}
-/**
- * Get error code from any error
- */
-function getErrorCode(error) {
-    if (error instanceof LevitonError) {
-        return error.code;
-    }
-    if (error instanceof Error) {
-        return error.name || 'UNKNOWN_ERROR';
-    }
-    return 'UNKNOWN_ERROR';
 }
 //# sourceMappingURL=index.js.map

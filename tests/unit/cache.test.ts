@@ -5,11 +5,10 @@
  * See LICENSE file for full license text
  */
 
-import { ResponseCache, getResponseCache, resetGlobalCache } from '../../src/api/cache'
+import { ResponseCache } from '../../src/api/cache'
 
 describe('ResponseCache', () => {
   beforeEach(() => {
-    resetGlobalCache()
     jest.useFakeTimers()
   })
 
@@ -30,15 +29,6 @@ describe('ResponseCache', () => {
       const cache = new ResponseCache()
       
       expect(cache.get('nonexistent')).toBeNull()
-    })
-
-    it('should check key existence', () => {
-      const cache = new ResponseCache()
-      
-      cache.set('key1', 'value')
-      
-      expect(cache.has('key1')).toBe(true)
-      expect(cache.has('key2')).toBe(false)
     })
 
     it('should delete keys', () => {
@@ -74,30 +64,6 @@ describe('ResponseCache', () => {
       jest.advanceTimersByTime(1100)
       
       expect(cache.get('key1')).toBeNull()
-    })
-
-    it('should not return expired entries with has()', () => {
-      const cache = new ResponseCache({ ttlMs: 1000 })
-      
-      cache.set('key1', 'value')
-      
-      jest.advanceTimersByTime(1100)
-      
-      expect(cache.has('key1')).toBe(false)
-    })
-
-    it('should clear expired entries', () => {
-      const cache = new ResponseCache({ ttlMs: 1000 })
-      
-      cache.set('key1', 'value1')
-      cache.set('key2', 'value2')
-      
-      jest.advanceTimersByTime(1100)
-      
-      const cleared = cache.clearExpired()
-      
-      expect(cleared).toBe(2)
-      expect(cache.size).toBe(0)
     })
   })
 
@@ -153,82 +119,10 @@ describe('ResponseCache', () => {
       expect(stats.hitRatio).toBeCloseTo(2/3)
     })
 
-    it('should reset statistics', () => {
-      const cache = new ResponseCache()
-      
-      cache.set('key1', 'value1')
-      cache.get('key1')
-      cache.get('key2')
-      
-      cache.resetStats()
-      
-      const stats = cache.getStats()
-      expect(stats.hits).toBe(0)
-      expect(stats.misses).toBe(0)
-    })
-
     it('should handle zero total for hit ratio', () => {
       const cache = new ResponseCache()
       
       expect(cache.hitRatio).toBe(0)
     })
   })
-
-  describe('getOrSet', () => {
-    it('should return cached value if present', async () => {
-      const cache = new ResponseCache()
-      const factory = jest.fn().mockResolvedValue('new')
-      
-      cache.set('key1', 'cached')
-      
-      const result = await cache.getOrSet('key1', factory)
-      
-      expect(result).toBe('cached')
-      expect(factory).not.toHaveBeenCalled()
-    })
-
-    it('should call factory and cache result if missing', async () => {
-      const cache = new ResponseCache()
-      const factory = jest.fn().mockResolvedValue('new')
-      
-      const result = await cache.getOrSet('key1', factory)
-      
-      expect(result).toBe('new')
-      expect(factory).toHaveBeenCalled()
-      expect(cache.get('key1')).toBe('new')
-    })
-  })
-
-  describe('keys', () => {
-    it('should return all keys', () => {
-      const cache = new ResponseCache()
-      
-      cache.set('key1', 'value1')
-      cache.set('key2', 'value2')
-      
-      const keys = cache.keys()
-      
-      expect(keys).toContain('key1')
-      expect(keys).toContain('key2')
-      expect(keys.length).toBe(2)
-    })
-  })
-
-  describe('global cache', () => {
-    it('should return same instance', () => {
-      const cache1 = getResponseCache()
-      const cache2 = getResponseCache()
-      
-      expect(cache1).toBe(cache2)
-    })
-
-    it('should reset properly', () => {
-      const cache1 = getResponseCache()
-      resetGlobalCache()
-      const cache2 = getResponseCache()
-      
-      expect(cache1).not.toBe(cache2)
-    })
-  })
 })
-

@@ -11,7 +11,6 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.validateEmail = validateEmail;
 exports.validatePassword = validatePassword;
 exports.validateDeviceId = validateDeviceId;
-exports.validateSerial = validateSerial;
 exports.validateToken = validateToken;
 exports.validatePowerState = validatePowerState;
 exports.validateBrightness = validateBrightness;
@@ -19,8 +18,6 @@ exports.clampLevel = clampLevel;
 exports.readDeviceState = readDeviceState;
 exports.parseTimestamp = parseTimestamp;
 exports.validateConfig = validateConfig;
-exports.assertDefined = assertDefined;
-exports.validateNonEmptyArray = validateNonEmptyArray;
 const errors_1 = require("../errors");
 const sanitizers_1 = require("./sanitizers");
 /**
@@ -31,10 +28,6 @@ const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
  * Device ID pattern (alphanumeric)
  */
 const DEVICE_ID_REGEX = /^[a-zA-Z0-9-]+$/;
-/**
- * Serial number pattern
- */
-const SERIAL_REGEX = /^[A-Za-z0-9]+$/;
 /**
  * Validate email format
  */
@@ -87,22 +80,6 @@ function validateDeviceId(id) {
     }
     if (!DEVICE_ID_REGEX.test(trimmed)) {
         throw new errors_1.ValidationError('deviceId', 'contains invalid characters');
-    }
-    return trimmed;
-}
-/**
- * Validate device serial
- */
-function validateSerial(serial) {
-    if (!serial || typeof serial !== 'string') {
-        throw new errors_1.ValidationError('serial', 'must be a non-empty string');
-    }
-    const trimmed = serial.trim();
-    if (trimmed.length === 0) {
-        throw new errors_1.ValidationError('serial', 'cannot be empty');
-    }
-    if (!SERIAL_REGEX.test(trimmed)) {
-        throw new errors_1.ValidationError('serial', 'contains invalid characters');
     }
     return trimmed;
 }
@@ -336,26 +313,5 @@ function validateConfig(config) {
         throw new errors_1.ConfigurationError(`Configuration validation failed: ${errors.join('; ')}`, undefined, errors);
     }
     return cfg;
-}
-/**
- * Validate that a value is defined (not null or undefined)
- */
-function assertDefined(value, name) {
-    if (value === null || value === undefined) {
-        throw new errors_1.ValidationError(name, 'is required but was not provided');
-    }
-    return value;
-}
-/**
- * Validate that a value is a non-empty array
- */
-function validateNonEmptyArray(arr, name) {
-    if (!Array.isArray(arr)) {
-        throw new errors_1.ValidationError(name, 'must be an array');
-    }
-    if (arr.length === 0) {
-        throw new errors_1.ValidationError(name, 'cannot be empty');
-    }
-    return arr;
 }
 //# sourceMappingURL=validators.js.map

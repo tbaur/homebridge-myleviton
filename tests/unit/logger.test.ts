@@ -8,7 +8,6 @@
 import {
   LeveledLogger,
   StructuredLogger,
-  createLogger,
   createStructuredLogger,
   LOG_LEVELS,
   DEFAULT_LOG_LEVEL,
@@ -238,98 +237,12 @@ describe('StructuredLogger', () => {
       expect(parsed).toHaveProperty('message', 'test message')
     })
 
-    it('should include correlation ID when set', () => {
-      logger.setCorrelationId('corr-123')
-      logger.info('test')
-      
-      const output = mockLog.mock.calls[0][0]
-      const parsed = JSON.parse(output)
-      
-      expect(parsed).toHaveProperty('correlationId', 'corr-123')
-    })
-
     it('should sanitize sensitive data', () => {
       logger.info({ password: 'secret123' })
       
       const output = mockLog.mock.calls[0][0]
       expect(output).not.toContain('secret123')
     })
-  })
-
-  describe('correlation ID', () => {
-    beforeEach(() => {
-      logger = new StructuredLogger(mockLog)
-    })
-
-    it('should set correlation ID', () => {
-      logger.setCorrelationId('test-id')
-      // Can't easily test this without structured output
-    })
-
-    it('should generate correlation ID', () => {
-      const id = logger.generateCorrelationId()
-      
-      expect(id).toBeTruthy()
-      expect(typeof id).toBe('string')
-    })
-
-    it('should clear correlation ID', () => {
-      logger.setCorrelationId('test-id')
-      logger.clearCorrelationId()
-      // Can't easily test this without structured output
-    })
-  })
-
-  describe('logError', () => {
-    beforeEach(() => {
-      logger = new StructuredLogger(mockLog)
-    })
-
-    it('should log error with message', () => {
-      const error = new Error('Something failed')
-      logger.logError('Operation failed', error)
-      
-      expect(mockLog).toHaveBeenCalled()
-    })
-
-    it('should sanitize error messages', () => {
-      const error = new Error('Failed with password=secret')
-      logger.logError('Error', error)
-      
-      const output = mockLog.mock.calls[0][0]
-      expect(output).not.toContain('secret')
-    })
-  })
-
-  describe('child logger', () => {
-    it('should create child with additional context', () => {
-      logger = new StructuredLogger(mockLog, { structured: true })
-      const child = logger.child({ requestId: 'req-123' })
-      
-      child.info('child message')
-      
-      const output = mockLog.mock.calls[0][0]
-      const parsed = JSON.parse(output)
-      
-      expect(parsed).toHaveProperty('requestId', 'req-123')
-    })
-  })
-})
-
-describe('createLogger', () => {
-  it('should create a LeveledLogger', () => {
-    const mockLog = jest.fn()
-    const logger = createLogger(mockLog)
-    
-    expect(logger).toBeInstanceOf(LeveledLogger)
-  })
-
-  it('should accept log level', () => {
-    const mockLog = jest.fn()
-    const logger = createLogger(mockLog, 'debug')
-    
-    logger.debug('test')
-    expect(mockLog).toHaveBeenCalled()
   })
 })
 
@@ -350,4 +263,3 @@ describe('createStructuredLogger', () => {
     expect(() => JSON.parse(output)).not.toThrow()
   })
 })
-

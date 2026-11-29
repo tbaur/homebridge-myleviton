@@ -8,21 +8,14 @@
 import {
   LevitonError,
   AuthenticationError,
-  TokenExpiredError,
   RateLimitError,
-  DeviceOfflineError,
-  DeviceNotFoundError,
-  CircuitBreakerError,
   NetworkError,
   TimeoutError,
   ApiParseError,
   ApiResponseError,
   ConfigurationError,
   ValidationError,
-  WebSocketError,
   createApiError,
-  isRetryableError,
-  getErrorCode,
 } from '../../src/errors'
 
 describe('Error Hierarchy', () => {
@@ -72,15 +65,6 @@ describe('Error Hierarchy', () => {
     })
   })
 
-  describe('TokenExpiredError', () => {
-    it('should extend AuthenticationError', () => {
-      const error = new TokenExpiredError()
-      
-      expect(error).toBeInstanceOf(AuthenticationError)
-      expect(error.code).toBe('TOKEN_EXPIRED')
-    })
-  })
-
   describe('RateLimitError', () => {
     it('should have retryAfter', () => {
       const error = new RateLimitError('rate limited', 30)
@@ -94,46 +78,6 @@ describe('Error Hierarchy', () => {
     it('should have default retryAfter', () => {
       const error = new RateLimitError()
       expect(error.retryAfter).toBe(60)
-    })
-  })
-
-  describe('DeviceOfflineError', () => {
-    it('should include device info', () => {
-      const error = new DeviceOfflineError('dev123', 'Living Room Light')
-      
-      expect(error.code).toBe('DEVICE_OFFLINE')
-      expect(error.isRetryable).toBe(false)
-      expect(error.deviceId).toBe('dev123')
-      expect(error.deviceName).toBe('Living Room Light')
-      expect(error.message).toContain('Living Room Light')
-    })
-
-    it('should work without device name', () => {
-      const error = new DeviceOfflineError('dev123')
-      expect(error.message).toContain('dev123')
-    })
-  })
-
-  describe('DeviceNotFoundError', () => {
-    it('should include device ID', () => {
-      const error = new DeviceNotFoundError('dev123')
-      
-      expect(error.code).toBe('DEVICE_NOT_FOUND')
-      expect(error.isRetryable).toBe(false)
-      expect(error.httpStatus).toBe(404)
-      expect(error.deviceId).toBe('dev123')
-    })
-  })
-
-  describe('CircuitBreakerError', () => {
-    it('should calculate reset time', () => {
-      const error = new CircuitBreakerError(5000)
-      
-      expect(error.code).toBe('CIRCUIT_OPEN')
-      expect(error.isRetryable).toBe(true)
-      expect(error.resetTime).toBeInstanceOf(Date)
-      expect(error.retryAfterMs).toBeLessThanOrEqual(5000)
-      expect(error.retryAfterMs).toBeGreaterThan(0)
     })
   })
 
@@ -208,16 +152,6 @@ describe('Error Hierarchy', () => {
       expect(error.message).toContain('brightness')
     })
   })
-
-  describe('WebSocketError', () => {
-    it('should include close code', () => {
-      const error = new WebSocketError('Connection lost', 1006)
-      
-      expect(error.code).toBe('WEBSOCKET_ERROR')
-      expect(error.isRetryable).toBe(true)
-      expect(error.closeCode).toBe(1006)
-    })
-  })
 })
 
 describe('createApiError factory', () => {
@@ -241,50 +175,3 @@ describe('createApiError factory', () => {
     expect(error).toBeInstanceOf(ApiResponseError)
   })
 })
-
-describe('isRetryableError', () => {
-  it('should return true for retryable LevitonErrors', () => {
-    expect(isRetryableError(new AuthenticationError())).toBe(false)
-    expect(isRetryableError(new RateLimitError())).toBe(true)
-    expect(isRetryableError(new NetworkError())).toBe(true)
-    expect(isRetryableError(new CircuitBreakerError(1000))).toBe(true)
-  })
-
-  it('should return false for non-retryable LevitonErrors', () => {
-    expect(isRetryableError(new DeviceOfflineError('dev1'))).toBe(false)
-    expect(isRetryableError(new ConfigurationError('config'))).toBe(false)
-    expect(isRetryableError(new ValidationError('field', 'msg'))).toBe(false)
-  })
-
-  it('should detect retryable network errors from message', () => {
-    expect(isRetryableError(new Error('network error'))).toBe(true)
-    expect(isRetryableError(new Error('timeout occurred'))).toBe(true)
-    expect(isRetryableError(new Error('ECONNRESET'))).toBe(true)
-    expect(isRetryableError(new Error('socket hang up'))).toBe(true)
-  })
-
-  it('should return false for non-Error values', () => {
-    expect(isRetryableError('string')).toBe(false)
-    expect(isRetryableError(null)).toBe(false)
-    expect(isRetryableError(undefined)).toBe(false)
-  })
-})
-
-describe('getErrorCode', () => {
-  it('should return code from LevitonError', () => {
-    expect(getErrorCode(new AuthenticationError())).toBe('AUTH_ERROR')
-    expect(getErrorCode(new RateLimitError())).toBe('RATE_LIMITED')
-    expect(getErrorCode(new DeviceOfflineError('dev1'))).toBe('DEVICE_OFFLINE')
-  })
-
-  it('should return name from regular Error', () => {
-    expect(getErrorCode(new TypeError('test'))).toBe('TypeError')
-    expect(getErrorCode(new Error('test'))).toBe('Error')
-  })
-
-  it('should return UNKNOWN_ERROR for non-Error values', () => {
-    expect(getErrorCode('string')).toBe('UNKNOWN_ERROR')
-    expect(getErrorCode(null)).toBe('UNKNOWN_ERROR')
-  })
-})
-

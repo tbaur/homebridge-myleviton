@@ -10,8 +10,6 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.LevitonApiClient = exports.MAX_RESPONSE_BYTES = exports.DEFAULT_API_CONFIG = void 0;
 exports.readBoundedText = readBoundedText;
-exports.getApiClient = getApiClient;
-exports.resetGlobalClient = resetGlobalClient;
 const errors_1 = require("../errors");
 const rate_limiter_1 = require("./rate-limiter");
 const circuit_breaker_1 = require("./circuit-breaker");
@@ -537,26 +535,4 @@ class LevitonApiClient {
     }
 }
 exports.LevitonApiClient = LevitonApiClient;
-/**
- * Global API client instance (test helper — production code creates per-platform clients).
- * @deprecated Prefer `new LevitonApiClient()` per platform instance.
- */
-let globalClient = null;
-/**
- * Get or create the global API client
- * @deprecated Prefer constructing LevitonApiClient per platform instance.
- */
-function getApiClient(config) {
-    if (!globalClient) {
-        globalClient = new LevitonApiClient(config);
-    }
-    return globalClient;
-}
-/**
- * Reset the global client (for testing)
- */
-function resetGlobalClient() {
-    globalClient?.reset();
-    globalClient = null;
-}
 //# sourceMappingURL=client.js.map

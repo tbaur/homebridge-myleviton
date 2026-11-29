@@ -785,29 +785,3 @@ export class LevitonApiClient {
     this.deduplicator.clear()
   }
 }
-
-/**
- * Global API client instance (test helper — production code creates per-platform clients).
- * @deprecated Prefer `new LevitonApiClient()` per platform instance.
- */
-let globalClient: LevitonApiClient | null = null
-
-/**
- * Get or create the global API client
- * @deprecated Prefer constructing LevitonApiClient per platform instance.
- */
-export function getApiClient(config?: Partial<ApiClientConfig>): LevitonApiClient {
-  if (!globalClient) {
-    globalClient = new LevitonApiClient(config)
-  }
-  return globalClient
-}
-
-/**
- * Reset the global client (for testing)
- */
-export function resetGlobalClient(): void {
-  globalClient?.reset()
-  globalClient = null
-}
-

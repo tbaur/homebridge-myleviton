@@ -21,10 +21,6 @@ export declare const DEFAULT_LOG_LEVEL: LogLevel;
 export interface StructuredLoggerConfig {
     /** Enable structured JSON output */
     structured: boolean;
-    /** Include correlation ID in logs */
-    includeCorrelationId: boolean;
-    /** Include timestamps */
-    includeTimestamp: boolean;
     /** Minimum log level */
     level: LogLevel;
 }
@@ -48,25 +44,12 @@ export declare class LeveledLogger {
     private createLevelMethod;
 }
 /**
- * Structured logger with correlation ID support
+ * Leveled logger that writes plain lines, or JSON lines when `structured` is on
  */
 export declare class StructuredLogger {
     private readonly log;
     private readonly config;
-    private correlationId;
     constructor(log: Logger | ((message: string) => void), config?: Partial<StructuredLoggerConfig>);
-    /**
-     * Set correlation ID for request tracing
-     */
-    setCorrelationId(id: string): void;
-    /**
-     * Generate a new correlation ID
-     */
-    generateCorrelationId(): string;
-    /**
-     * Clear correlation ID
-     */
-    clearCorrelationId(): void;
     /**
      * Format a log entry
      */
@@ -87,19 +70,7 @@ export declare class StructuredLogger {
      * Log error message
      */
     error(message: string | object, context?: object): void;
-    /**
-     * Log an error with stack trace
-     */
-    logError(message: string, error: unknown, context?: object): void;
-    /**
-     * Create a child logger with additional context
-     */
-    child(context: object): StructuredLogger;
 }
-/**
- * Create a leveled logger from Homebridge logger
- */
-export declare function createLogger(log: Logger | ((message: string) => void), level?: LogLevel): LeveledLogger;
 /**
  * Create a structured logger
  */

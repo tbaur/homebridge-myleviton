@@ -310,16 +310,6 @@ export class LevitonWebSocket {
   }
 
   /**
-   * Legacy method for compatibility - prefer updateLoginResponse
-   * @deprecated Use updateLoginResponse instead
-   */
-  updateToken(token: string): void {
-    // For backward compatibility, update just the id
-    // But ideally callers should use updateLoginResponse with full object
-    this.loginResponse = { ...this.loginResponse, id: token }
-  }
-
-  /**
    * Connect to WebSocket
    */
   connect(): void {

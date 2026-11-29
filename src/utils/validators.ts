@@ -22,11 +22,6 @@ const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 const DEVICE_ID_REGEX = /^[a-zA-Z0-9-]+$/
 
 /**
- * Serial number pattern
- */
-const SERIAL_REGEX = /^[A-Za-z0-9]+$/
-
-/**
  * Validate email format
  */
 export function validateEmail(email: unknown): string {
@@ -90,26 +85,6 @@ export function validateDeviceId(id: unknown): string {
   
   if (!DEVICE_ID_REGEX.test(trimmed)) {
     throw new ValidationError('deviceId', 'contains invalid characters')
-  }
-  
-  return trimmed
-}
-
-/**
- * Validate device serial
- */
-export function validateSerial(serial: unknown): string {
-  if (!serial || typeof serial !== 'string') {
-    throw new ValidationError('serial', 'must be a non-empty string')
-  }
-  
-  const trimmed = serial.trim()
-  if (trimmed.length === 0) {
-    throw new ValidationError('serial', 'cannot be empty')
-  }
-  
-  if (!SERIAL_REGEX.test(trimmed)) {
-    throw new ValidationError('serial', 'contains invalid characters')
   }
   
   return trimmed
@@ -381,27 +356,3 @@ export function validateConfig(config: unknown): LevitonConfig {
   
   return cfg as unknown as LevitonConfig
 }
-
-/**
- * Validate that a value is defined (not null or undefined)
- */
-export function assertDefined<T>(value: T | null | undefined, name: string): T {
-  if (value === null || value === undefined) {
-    throw new ValidationError(name, 'is required but was not provided')
-  }
-  return value
-}
-
-/**
- * Validate that a value is a non-empty array
- */
-export function validateNonEmptyArray<T>(arr: unknown, name: string): T[] {
-  if (!Array.isArray(arr)) {
-    throw new ValidationError(name, 'must be an array')
-  }
-  if (arr.length === 0) {
-    throw new ValidationError(name, 'cannot be empty')
-  }
-  return arr as T[]
-}
-

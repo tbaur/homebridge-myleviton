@@ -7,14 +7,9 @@
 
 import {
   LevitonApiClient,
-  getApiClient,
-  resetGlobalClient,
   MAX_RESPONSE_BYTES,
   readBoundedText,
 } from '../../src/api/client'
-import { resetGlobalRateLimiter } from '../../src/api/rate-limiter'
-import { resetGlobalCircuitBreaker } from '../../src/api/circuit-breaker'
-import { resetGlobalCache } from '../../src/api/cache'
 import {
   AuthenticationError,
   RateLimitError,
@@ -34,10 +29,6 @@ describe('LevitonApiClient', () => {
 
   beforeEach(() => {
     jest.clearAllMocks()
-    resetGlobalClient()
-    resetGlobalRateLimiter()
-    resetGlobalCircuitBreaker()
-    resetGlobalCache()
     // Single attempt by default keeps the error-handling assertions below
     // deterministic; retry behavior is covered in its own describe block.
     client = new LevitonApiClient({ timeout: 1000, maxRetryAttempts: 1 })
@@ -772,7 +763,6 @@ describe('LevitonApiClient', () => {
 describe('Leviton HTTP redirects and body limits', () => {
   beforeEach(() => {
     jest.clearAllMocks()
-    resetGlobalClient()
   })
 
   it('does not follow redirects on device reads', async () => {
@@ -851,27 +841,3 @@ describe('Leviton HTTP redirects and body limits', () => {
     } as unknown as Response)).rejects.toThrow(/byte limit/)
   })
 })
-
-describe('getApiClient', () => {
-  beforeEach(() => {
-    resetGlobalClient()
-  })
-
-  it('should return same instance', () => {
-    const client1 = getApiClient()
-    const client2 = getApiClient()
-
-    expect(client1).toBe(client2)
-  })
-})
-
-describe('resetGlobalClient', () => {
-  it('should reset the global client', () => {
-    const client1 = getApiClient()
-    resetGlobalClient()
-    const client2 = getApiClient()
-
-    expect(client1).not.toBe(client2)
-  })
-})
-

@@ -7,15 +7,7 @@
  * @fileoverview Main entry point for homebridge-myleviton
  */
 
-// Re-export everything
-export * from './types'
-export * from './errors'
-export * from './api'
-export * from './utils'
-
-// Export platform
 export { LevitonDecoraSmartPlatform } from './platform'
 
 // Default export for Homebridge plugin registration
 export { default } from './platform'
-

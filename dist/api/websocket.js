@@ -247,15 +247,6 @@ class LevitonWebSocket {
         this.config.onConnectionChange?.(false);
     }
     /**
-     * Legacy method for compatibility - prefer updateLoginResponse
-     * @deprecated Use updateLoginResponse instead
-     */
-    updateToken(token) {
-        // For backward compatibility, update just the id
-        // But ideally callers should use updateLoginResponse with full object
-        this.loginResponse = { ...this.loginResponse, id: token };
-    }
-    /**
      * Connect to WebSocket
      */
     connect() {
