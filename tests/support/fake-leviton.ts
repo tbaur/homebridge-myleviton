@@ -77,6 +77,8 @@ export interface FakeFault {
   body?: string
   /** Only a request to exactly this path takes the fault, e.g. `/api/Residences/101/iotSwitches`. */
   path?: string
+  /** Answer normally once `delayMs` has passed, instead of with an error. */
+  passThrough?: boolean
 }
 
 export interface FakeRequest {
@@ -348,6 +350,14 @@ export class FakeLeviton {
       this.requests.push({ route, method: req.method ?? 'GET', path: url.pathname, authorization: req.headers.authorization, body })
 
       const fault = route === 'unknown' ? undefined : this.takeFault(route, url.pathname)
+      if (fault?.passThrough) {
+        this.later(fault.delayMs ?? 0, () => {
+          if (!res.destroyed) {
+            this.answer(route, req.method ?? 'GET', url.pathname, req.headers.authorization, body, res)
+          }
+        })
+        return
+      }
       if (fault) {
         this.later(fault.delayMs ?? 0, () => this.sendFault(res, fault))
         return
