@@ -74,7 +74,7 @@
         "default": 10000,
         "minimum": 5000,
         "maximum": 60000,
-        "description": "Timeout (in ms) for API and WebSocket connection attempts. Default: 10000 ms."
+        "description": "Timeout (in ms) for sign-in, status reads and WebSocket connection attempts. HomeKit writes always wait up to 2.5 s per attempt. Default: 10000 ms."
       },
       "excludedModels": {
         "title": "Excluded Models",

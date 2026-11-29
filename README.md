@@ -27,7 +27,7 @@ Control your **My Leviton Decora Smart** WiFi devices through Apple HomeKit usin
 - **Rate Limiting** — Prevents API throttling (300 requests/minute)
 - **Circuit Breaker** — Graceful degradation during API outages, with state transitions surfaced in the logs
 - **Auto-Reconnect** — Automatically recovers from connection issues, then re-reads device state to catch changes made while disconnected
-- **Bounded Writes** — HomeKit commands finish within 8 seconds with the real result; Home never shows a state the device didn't confirm
+- **Bounded Writes** — HomeKit commands finish within 8 seconds with the real result, with up to 5 attempts in that time, each waiting up to 2.5 seconds; Home never shows a state the device didn't confirm
 - **Account Isolation** — Each configured account has its own circuit breaker, rate limiter, and cache
 - **Cached State** — Accessories appear right away from Homebridge's own cache
 - **Token Auto-Refresh** — Refreshes tokens so you stay signed in
@@ -97,7 +97,7 @@ Your devices will appear in the Home app automatically.
 | `loglevel` | | `debug`, `info` (default), `warn`, `error` |
 | `pollInterval` | | Seconds between state checks while the live connection is down (default: 30) |
 | `connectedPollInterval` | | Seconds between state checks while the live connection is up (default: 120) |
-| `connectionTimeout` | | API/WebSocket timeout in ms (default: 10000) |
+| `connectionTimeout` | | Timeout in ms for sign-in, reads and the WebSocket (default: 10000). HomeKit writes always wait up to 2.5 s per attempt |
 | `excludedModels` | | Device models to skip, e.g. `["DW15P"]` |
 | `excludedSerials` | | Device serials to skip |
 | `removeMissingDevices` | | Remove the HomeKit accessory of a device that left your My Leviton account, once it has been missing at two startups at least 24 hours apart (default: on). If more than 3 are due at one startup, none are removed and the log names them |

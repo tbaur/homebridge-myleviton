@@ -313,6 +313,12 @@ export interface ApiRequestOptions {
    * error is thrown. The attempt already in flight is left to finish.
    */
   canRetry?: () => boolean
+  /** How long one attempt waits for an answer. Defaults to the client's `timeout`. */
+  attemptTimeoutMs?: number
+  /** First delay before a retry, doubled for each further one. Defaults to 500 ms. */
+  retryBaseDelayMs?: number
+  /** Most attempts, the first included. Defaults to the client's `maxRetryAttempts`. */
+  maxAttempts?: number
 }
 
 /**
@@ -322,4 +328,11 @@ export interface DeviceWriteOptions {
   debugLog?: (msg: string) => void
   signal?: AbortSignal
   canRetry?: () => boolean
+  /**
+   * How long one attempt waits for Leviton's answer before it is retried.
+   * Defaults to the client's `timeout`.
+   */
+  attemptTimeoutMs?: number
+  /** Most attempts, the first included. Defaults to the client's `maxRetryAttempts`. */
+  maxAttempts?: number
 }

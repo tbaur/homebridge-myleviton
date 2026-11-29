@@ -484,6 +484,104 @@ describe('LevitonApiClient', () => {
     })
   })
 
+  describe('device writes during a load balancer burst', () => {
+    /** A fetch that hangs until its signal aborts, like a Leviton call that never answers. */
+    const mockHangingFetch = (): void => {
+      mockFetch.mockImplementationOnce((_url: string, init: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          init.signal?.addEventListener('abort', () => {
+            const error = new Error('aborted')
+            error.name = 'AbortError'
+            reject(error)
+          })
+        }),
+      )
+    }
+
+    it('gives up on an attempt that gets no answer after its own timeout, and retries', async () => {
+      jest.useFakeTimers()
+      try {
+        // No jitter: the retry delay is exactly the 250 ms base.
+        jest.spyOn(Math, 'random').mockReturnValue(0.5)
+        const retryClient = new LevitonApiClient({ timeout: 10000, maxRetryAttempts: 3 })
+        mockHangingFetch()
+        mockJsonResponse({ power: 'ON' })
+
+        const pending = retryClient.setPower('dev1', 'token123', true, { attemptTimeoutMs: 2500 })
+        await jest.advanceTimersByTimeAsync(2499)
+        expect(mockFetch).toHaveBeenCalledTimes(1)
+
+        // The first attempt times out at 2.5 s, and the retry follows 250 ms later.
+        await jest.advanceTimersByTimeAsync(250)
+        expect(mockFetch).toHaveBeenCalledTimes(1)
+        await jest.advanceTimersByTimeAsync(1)
+        await expect(pending).resolves.toEqual({ power: 'ON' })
+        expect(mockFetch).toHaveBeenCalledTimes(2)
+      } finally {
+        jest.restoreAllMocks()
+        jest.useRealTimers()
+      }
+    })
+
+    it('keeps retrying quick 502s on a write, up to 5 attempts', async () => {
+      jest.useFakeTimers()
+      try {
+        const retryClient = new LevitonApiClient({ timeout: 10000, maxRetryAttempts: 3 })
+        for (let i = 0; i < 4; i++) {
+          mockErrorResponse(502, 'Bad Gateway')
+        }
+        mockJsonResponse({ power: 'ON' })
+
+        const pending = retryClient.setPower('dev1', 'token123', true, { attemptTimeoutMs: 2500, maxAttempts: 5 })
+        const settled = expect(pending).resolves.toEqual({ power: 'ON' })
+        await jest.advanceTimersByTimeAsync(5000)
+        await settled
+
+        expect(mockFetch).toHaveBeenCalledTimes(5)
+      } finally {
+        jest.useRealTimers()
+      }
+    })
+
+    it('sends a write while failing reads hold the circuit breaker open', async () => {
+      const breakerClient = new LevitonApiClient({ timeout: 1000, maxRetryAttempts: 1 })
+      // Five 5xx failures (failureThreshold) open the breaker.
+      for (let i = 0; i < 5; i++) {
+        mockErrorResponse(502, 'Bad Gateway')
+        await expect(breakerClient.getDevices('res1', 'token123')).rejects.toThrow(ApiResponseError)
+      }
+      await expect(breakerClient.getDevices('res1', 'token123')).rejects.toThrow(/circuit breaker/i)
+      mockJsonResponse({ power: 'ON' })
+
+      await expect(breakerClient.setPower('dev1', 'token123', true)).resolves.toEqual({ power: 'ON' })
+      expect(mockFetch).toHaveBeenCalledTimes(6)
+    })
+
+    it('sends a status read that asks to bypass an open circuit breaker', async () => {
+      const breakerClient = new LevitonApiClient({ timeout: 1000, maxRetryAttempts: 1 })
+      for (let i = 0; i < 5; i++) {
+        mockErrorResponse(502, 'Bad Gateway')
+        await expect(breakerClient.getDevices('res1', 'token123')).rejects.toThrow(ApiResponseError)
+      }
+      mockJsonResponse({ power: 'ON' })
+
+      await expect(breakerClient.getDeviceStatus('dev1', 'token123', undefined, { bypassCircuitBreaker: true }))
+        .resolves.toEqual({ power: 'ON' })
+      expect(mockFetch).toHaveBeenCalledTimes(6)
+    })
+
+    it('does not let failed writes open the circuit breaker', async () => {
+      const breakerClient = new LevitonApiClient({ timeout: 1000, maxRetryAttempts: 1 })
+      for (let i = 0; i < 5; i++) {
+        mockErrorResponse(502, 'Bad Gateway')
+        await expect(breakerClient.setPower('dev1', 'token123', true)).rejects.toThrow(ApiResponseError)
+      }
+      mockJsonResponse([])
+
+      await expect(breakerClient.getDevices('res1', 'token123')).resolves.toEqual([])
+    })
+  })
+
   describe('caller abort signal on writes', () => {
     /** A fetch that hangs until its signal aborts, like a stalled Leviton call. */
     const mockHangingFetch = (): void => {

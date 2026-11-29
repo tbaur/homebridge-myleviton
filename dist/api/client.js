@@ -29,6 +29,12 @@ exports.DEFAULT_API_CONFIG = {
     maxRetryAttempts: 3,
 };
 /**
+ * First delay before a device write is retried (then doubled). Short, because
+ * the whole write must finish within HomeKit's limit and an immediate retry
+ * during a load balancer burst succeeds about as often as a delayed one.
+ */
+const WRITE_RETRY_BASE_DELAY_MS = 250;
+/**
  * Default headers for API requests
  */
 const DEFAULT_HEADERS = {
@@ -227,10 +233,10 @@ class LevitonApiClient {
      * the pre-flight gates and is about to hit the network.
      */
     async runRequest(url, options, requestOptions, markNetworked = () => { }) {
-        const { useCache = false, cacheKey = url, bypassCircuitBreaker = false, debugLog = () => { }, signal, canRetry = () => true, } = requestOptions;
+        const { useCache = false, cacheKey = url, bypassCircuitBreaker = false, debugLog = () => { }, signal, canRetry = () => true, attemptTimeoutMs = this.config.timeout, retryBaseDelayMs = 500, maxAttempts = this.config.maxRetryAttempts, } = requestOptions;
         const method = options.method || 'GET';
         const cacheGeneration = this.cacheGenerations.get(cacheKey) ?? 0;
-        throwIfAborted(signal, this.config.timeout);
+        throwIfAborted(signal, attemptTimeoutMs);
         // Check circuit breaker (gated once per logical request, never retried)
         if (!bypassCircuitBreaker && !this.circuitBreaker.canRequest()) {
             const status = this.circuitBreaker.getStatus();
@@ -257,20 +263,20 @@ class LevitonApiClient {
             const data = await (0, retry_1.withRetry)(async () => {
                 // Checked per attempt, after the backoff delay, so a retry never
                 // starts after the caller gave up or no longer wants it.
-                throwIfAborted(signal, this.config.timeout);
+                throwIfAborted(signal, attemptTimeoutMs);
                 if (lastAttempt && !canRetry()) {
                     throw lastAttempt.error;
                 }
                 try {
-                    return await this.fetchAndParse(url, options, debugLog, signal);
+                    return await this.fetchAndParse(url, options, debugLog, attemptTimeoutMs, signal);
                 }
                 catch (error) {
                     lastAttempt = { error };
                     throw error;
                 }
             }, {
-                maxAttempts: Math.max(1, this.config.maxRetryAttempts),
-                baseDelay: 500,
+                maxAttempts: Math.max(1, maxAttempts),
+                baseDelay: retryBaseDelayMs,
                 maxDelay: 5000,
                 backoffMultiplier: 2,
                 shouldRetry: error => !signal?.aborted && isTransientError(error) && canRetry(),
@@ -309,9 +315,9 @@ class LevitonApiClient {
      * typed errors. Intentionally free of circuit-breaker, rate-limit, and cache
      * side effects so it can be safely retried.
      */
-    async fetchAndParse(url, options, debugLog, callerSignal) {
+    async fetchAndParse(url, options, debugLog, timeoutMs, callerSignal) {
         const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), this.config.timeout);
+        const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
         const abortFromCaller = () => controller.abort();
         callerSignal?.addEventListener('abort', abortFromCaller, { once: true });
         try {
@@ -353,9 +359,9 @@ class LevitonApiClient {
         catch (error) {
             if (error.name === 'AbortError') {
                 if (callerSignal?.aborted) {
-                    throw abortReason(callerSignal, this.config.timeout);
+                    throw abortReason(callerSignal, timeoutMs);
                 }
-                throw new errors_1.TimeoutError(this.config.timeout);
+                throw new errors_1.TimeoutError(timeoutMs);
             }
             if (error instanceof TypeError || error.message?.includes('fetch')) {
                 throw new errors_1.NetworkError(error.message, { cause: error });
@@ -440,7 +446,7 @@ class LevitonApiClient {
     /**
      * Get status of a specific device
      */
-    async getDeviceStatus(deviceId, token, debugLog) {
+    async getDeviceStatus(deviceId, token, debugLog, options = {}) {
         const validDeviceId = (0, validators_1.validateDeviceId)(deviceId);
         const validToken = (0, validators_1.validateToken)(token);
         const url = `${this.config.baseUrl}/IotSwitches/${validDeviceId}`;
@@ -452,6 +458,7 @@ class LevitonApiClient {
             useCache: true,
             cacheKey,
             debugLog,
+            bypassCircuitBreaker: options.bypassCircuitBreaker,
         });
     }
     /**
@@ -478,7 +485,19 @@ class LevitonApiClient {
                 method: 'PUT',
                 body: JSON.stringify(body),
                 headers: { Authorization: validToken },
-            }, { debugLog: options.debugLog, signal: options.signal, canRetry: options.canRetry });
+            }, {
+                debugLog: options.debugLog,
+                signal: options.signal,
+                canRetry: options.canRetry,
+                attemptTimeoutMs: options.attemptTimeoutMs,
+                retryBaseDelayMs: WRITE_RETRY_BASE_DELAY_MS,
+                maxAttempts: options.maxAttempts,
+                // A HomeKit tap is rare and the person is waiting for it. During a
+                // load balancer burst about half of requests still succeed, so a
+                // breaker opened by failing polls must not refuse taps outright, and
+                // taps do not count toward opening it.
+                bypassCircuitBreaker: true,
+            });
         }
         finally {
             // Also on failure: a timed-out or aborted PUT may still have been applied,
