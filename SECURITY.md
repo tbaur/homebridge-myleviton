@@ -25,6 +25,7 @@ This plugin implements:
 - **HTTPS only** - All API communication uses TLS encryption
 - **No credential storage** - Passwords are only used for authentication, tokens are used thereafter. `MYLEVITON_PASSWORD` is read from the environment into memory and is not copied onto the Homebridge config object, so a settings save cannot write it into `config.json`
 - **Token refresh** - Automatic token rotation on expiry
+- **Minimal accessory cache** - Only each device's id, name, serial number, model, manufacturer and firmware version are saved in the Homebridge accessory cache. The home's location, network addresses and Matter setup codes in Leviton's device record are never saved. Any that an older version saved are removed from the cache file at the next startup; Homebridge's backup copy (`accessories/.cachedAccessories.bak`) still holds them until the startup after that
 - **Rate limiting** - Prevents abuse of Leviton API
 - **Input validation** - All configuration inputs are validated
 - **Dependency auditing** - Regular `npm audit` checks

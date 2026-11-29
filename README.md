@@ -126,7 +126,7 @@ What this means for you:
 - **Consider a dedicated Leviton account** for HomeKit so the bridge isn't holding your primary credentials.
 - **Scrub before sharing.** When posting logs or sharing backups, redact both `config.json` and `~/.homebridge/accessories/cachedAccessories`.
 
-The plugin itself talks to Leviton over TLS only (`https`/`wss`), redacts passwords, tokens, and emails from its logs, and does not persist the auth token to disk.
+The plugin itself talks to Leviton over TLS only (`https`/`wss`), redacts passwords, tokens, and emails from its logs, and does not persist the auth token to disk. In the Homebridge accessory cache it keeps only each device's id, name, serial number, model, manufacturer and firmware version. Leviton's device record also holds your home's location, each switch's network addresses and its Matter setup codes; none of those are saved. Any that an older version saved are removed from the cache file at the next startup; Homebridge's backup copy of that file (`accessories/.cachedAccessories.bak`) still holds them until the startup after that, and backups made earlier keep them.
 
 ## Requirements
 

@@ -470,7 +470,11 @@ export class LevitonApiClient {
       })
 
       const responseText = await readBoundedText(response)
-      debugLog(`[API] Response: ${response.status} ${createResponsePreview(responseText, 100)}`)
+      // A successful body can hold the home's location and device addresses,
+      // and debug logs end up in bug reports, so only a failure shows a preview.
+      debugLog(response.ok
+        ? `[API] Response: ${response.status} (${Buffer.byteLength(responseText, 'utf8')} bytes)`
+        : `[API] Response: ${response.status} ${createResponsePreview(responseText, 100)}`)
 
       if (!response.ok) {
         throw createApiError(response.status, response.statusText, responseText)
