@@ -5,6 +5,13 @@ All notable changes to homebridge-myleviton will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.4.2](https://github.com/tbaur/homebridge-myleviton/compare/v4.4.1...v4.4.2) (2026-11-29)
+
+
+### Performance Improvements
+
+* read all device states in one request per residence ([#158](https://github.com/tbaur/homebridge-myleviton/issues/158)) ([617a7d0](https://github.com/tbaur/homebridge-myleviton/commit/617a7d06085485542b75f3212de34f64a28d1191))
+
 ## [4.4.1](https://github.com/tbaur/homebridge-myleviton/compare/v4.4.0...v4.4.1) (2026-11-29)
 
 
