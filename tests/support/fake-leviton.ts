@@ -13,6 +13,7 @@
  * - the socket sends `status: not ready`, then a challenge, then `status: ready` for a valid token
  * - for a bad token the socket goes silent: no close and no ready
  * - load balancer failures are HTML with `server: awselb/2.0`
+ * - without a token, `GET /api/` answers the app's 404 JSON and `GET /` a redirect, which the probes use as a health check
  *
  * Tests script failures with {@link FakeLeviton.failNext}, {@link FakeLeviton.rejectUpgrades}
  * and {@link FakeLeviton.dropSockets}. All data is placeholder data.
@@ -68,6 +69,9 @@ export type FakeRoute =
   | 'devices'
   | 'deviceStatus'
   | 'setDevice'
+  | 'apiRoot'
+  | 'siteRoot'
+  | 'logout'
 
 export interface FakeFault {
   /** HTTP status to answer with. Default 502. */
@@ -196,6 +200,13 @@ export class FakeLeviton {
   readonly silentSocketTokens = new Set<string>()
   /** The most recently issued token. */
   latestToken = ''
+  /** The person's id in the sign-in answer. */
+  userId = FAKE_USER_ID
+  /**
+   * While `Date.now()` is before `until`, this share of REST requests fail with `status` (502 by
+   * default), at random, as during a load balancer burst. Faults queued with {@link failNext} come first.
+   */
+  burst: { until: number; rate: number; status?: number } | null = null
 
   private readonly server: http.Server
   private readonly wss = new WebSocketServer({ noServer: true })
@@ -376,10 +387,25 @@ export class FakeLeviton {
   private takeFault(route: FakeRoute, pathname: string): FakeFault | undefined {
     const queue = this.faults.get(route)
     const index = queue?.findIndex(fault => fault.path === undefined || fault.path === pathname) ?? -1
-    return index === -1 ? undefined : queue?.splice(index, 1)[0]
+    if (index !== -1) {
+      return queue?.splice(index, 1)[0]
+    }
+    if (this.burst && Date.now() < this.burst.until && Math.random() < this.burst.rate) {
+      return { status: this.burst.status ?? 502 }
+    }
+    return undefined
   }
 
   private routeOf(method: string, pathname: string): FakeRoute | 'unknown' {
+    if (method === 'GET' && (pathname === '/api/' || pathname === '/api')) {
+      return 'apiRoot'
+    }
+    if (method === 'GET' && pathname === '/') {
+      return 'siteRoot'
+    }
+    if (method === 'POST' && pathname === '/api/Person/logout') {
+      return 'logout'
+    }
     if (method === 'POST' && pathname === '/api/Person/login') {
       return 'login'
     }
@@ -424,14 +450,34 @@ export class FakeLeviton {
         id,
         ttl: 5184000,
         created: new Date().toISOString(),
-        userId: FAKE_USER_ID,
-        user: { id: FAKE_USER_ID, email: FAKE_EMAIL, firstName: 'Example' },
+        userId: this.userId,
+        user: { id: this.userId, email: FAKE_EMAIL, firstName: 'Example' },
       })
+      return
+    }
+
+    if (route === 'apiRoot') {
+      // The app has no method at /api/, so a healthy app answers 404 there, with or without a token.
+      this.sendJson(res, 404, { error: { statusCode: 404, name: 'Error', message: `There is no method to handle ${method} /`, code: 'NOT_FOUND' } })
+      return
+    }
+    if (route === 'siteRoot') {
+      // The load balancer answers / itself with a redirect.
+      res.writeHead(301, { location: '/home', 'content-length': 0 })
+      res.end()
       return
     }
 
     if (!authorization || !this.tokens.has(authorization)) {
       this.sendUnauthorized(res)
+      return
+    }
+
+    if (route === 'logout') {
+      // Signing out deletes the token.
+      this.tokens.delete(authorization)
+      res.writeHead(204, { 'content-length': 0 })
+      res.end()
       return
     }
 

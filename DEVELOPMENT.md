@@ -66,12 +66,16 @@ homebridge-myleviton/
 │   ├── setup.js          # Jest setup
 │   ├── unit/             # Unit tests (coverage includes platform.ts)
 │   │   └── *.test.ts
-│   └── integration/      # Smoke tests (no live API)
-│       └── smoke.test.ts
+│   ├── integration/      # Scenario tests against the fake Leviton server (no live API)
+│   └── support/          # The fake Leviton server and test helpers
+├── probes/               # Cloud probes and release checks; not published (see probes/README.md)
+│   ├── lib/              # Shared code: options, sign-in, requests, redaction, output
+│   └── release/          # Fault run and shadow upgrade
 ├── config.schema.json    # Homebridge UI configuration schema
 ├── package.json          # Dependencies and scripts
 ├── tsconfig.json         # TypeScript configuration (builds src)
 ├── tsconfig.test.json    # Strict type check of src and tests; used by Jest and ESLint
+├── probes/tsconfig.json  # Strict type check of the probes (JavaScript with // @ts-check)
 ├── jest.config.js        # Test configuration
 ├── eslint.config.js      # Linting rules (flat config, type-aware)
 └── docs/                 # Additional documentation
@@ -374,6 +378,17 @@ Output format:
 
 ## Pre-Release Testing
 
+### Fault run and shadow upgrade
+
+For a change to how the plugin handles cloud failures, or to its accessories, two tools in [probes/release](probes/README.md#release-tools) check the candidate on a real Homebridge before it ships:
+
+- `npm run fault-run -- --duration 2h` runs Homebridge with the plugin against the fake Leviton server, with injected failures: 502 bursts, WebSocket drops and revoked tokens. It checks that HomeKit agrees with every switch after each quiet period, and that every write HomeKit reports as done reached the switch. Nothing leaves the machine.
+- `npm run shadow-upgrade` runs a throwaway Homebridge that is never paired, with the released version and then the candidate, against the real account. It checks that the upgrade keeps every accessory's UUID, name, category and services.
+
+### Probes
+
+The probes in [probes/](probes/README.md) measure how the My Leviton cloud behaves from your own network: availability, load balancer failures, retries, data freshness, sign-in and the WebSocket.
+
 ### Install from GitHub
 
 ```bash
@@ -429,7 +444,7 @@ sudo npm install -g homebridge-myleviton@3.0.0
 `.github/workflows/test.yml` runs on push/PR (see the workflow for the current Node.js matrix):
 - TypeScript compilation, and a check that the committed `dist/` matches it
 - Linting (type-aware)
-- Strict type check of src and tests (`npm run typecheck`)
+- Strict type check of src, tests and probes (`npm run typecheck`)
 - Tests with coverage
 - Security audit
 

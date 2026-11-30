@@ -67,7 +67,7 @@
   "scripts": {
     "build": "tsc",
     "build:watch": "tsc --watch",
-    "typecheck": "tsc -p tsconfig.test.json",
+    "typecheck": "tsc -p tsconfig.test.json && tsc -p probes/tsconfig.json",
     "clean": "rm -rf dist",
     "prepublishOnly": "npm run clean && npm run build",
     "test": "NODE_ENV=test jest --coverage",
@@ -75,7 +75,9 @@
     "test:unit": "NODE_ENV=test jest --coverage --testPathPatterns=tests/unit",
     "test:integration": "NODE_ENV=test jest --testPathPatterns=tests/integration --collectCoverage=false",
     "lint": "eslint . --ignore-pattern node_modules --ignore-pattern dist --ignore-pattern coverage",
-    "lint:fix": "eslint . --fix --ignore-pattern node_modules --ignore-pattern dist --ignore-pattern coverage"
+    "lint:fix": "eslint . --fix --ignore-pattern node_modules --ignore-pattern dist --ignore-pattern coverage",
+    "fault-run": "node probes/release/fault-run.mjs",
+    "shadow-upgrade": "node probes/release/shadow-upgrade.mjs"
   },
   "files": [
     "dist/**/*",
