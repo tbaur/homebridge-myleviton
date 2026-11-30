@@ -866,7 +866,9 @@ export class LevitonDecoraSmartPlatform {
           if (device?.deleted === true) {
             continue
           }
-          if (!device?.id || !device.serial) {
+          // A serial that is only spaces counts as missing: the accessory's
+          // identity comes from it, so a blank one would look like a new device.
+          if (!device?.id || !normalizeSerial(device.serial)) {
             incomplete.push(`residence ${rid} listed a device with no id or serial`)
             continue
           }
@@ -906,6 +908,11 @@ export class LevitonDecoraSmartPlatform {
     if (this.webSocket) {
       this.webSocket.close()
       this.webSocket = null
+    }
+    // Homebridge may have shut down while discovery waited on Leviton; a
+    // socket opened now would outlive it.
+    if (this.isShuttingDown) {
+      return { devices, residenceId, isComplete: incomplete.length === 0, incompleteReasons: incomplete }
     }
     try {
       this.webSocket = createWebSocket(
@@ -2658,7 +2665,8 @@ export class LevitonDecoraSmartPlatform {
    * Starts polling for device updates
    */
   private startPolling(): void {
-    if (this.pollingInterval) {
+    // Not after shutdown: startup may finish after Homebridge stopped it.
+    if (this.pollingInterval || this.isShuttingDown) {
       return
     }
     if (this.config.pollInterval === undefined && this.config.pollingInterval !== undefined) {
@@ -3045,13 +3053,14 @@ export class LevitonDecoraSmartPlatform {
    */
   private async pollRestReachabilityHeartbeat(): Promise<void> {
     try {
-      const token = await this.ensureValidToken()
       const personId = this.currentLoginResponse?.userId
       if (!personId) {
         this.recomputeCloudConnectivity(false)
         return
       }
-      await this.client.getResidentialPermissions(personId, token)
+      // Like other requests: a refused token starts one sign-in, and an answer
+      // Leviton refuses even with a new token causes no further sign-ins.
+      await this.withTokenRetry(token => this.client.getResidentialPermissions(personId, token), `person:${personId}`)
       this.recomputeCloudConnectivity(true)
     } catch (err) {
       this.log.debug(`REST connectivity heartbeat failed: ${sanitizeError(err)}`)
