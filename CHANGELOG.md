@@ -5,6 +5,14 @@ All notable changes to homebridge-myleviton will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.4.4](https://github.com/tbaur/homebridge-myleviton/compare/v4.4.3...v4.4.4) (2026-11-30)
+
+
+### Bug Fixes
+
+* count a dimmed tap as done when Leviton echoes it ([#168](https://github.com/tbaur/homebridge-myleviton/issues/168)) ([b54bc1d](https://github.com/tbaur/homebridge-myleviton/commit/b54bc1d9a412c0dbc69be5ac4b9052d5fb8e6b34))
+* shorten log lines and show attempts on retried taps ([#170](https://github.com/tbaur/homebridge-myleviton/issues/170)) ([0e07df0](https://github.com/tbaur/homebridge-myleviton/commit/0e07df08cb42e6f604edb7f25e03e63cc16b3fd0))
+
 ## [4.4.3](https://github.com/tbaur/homebridge-myleviton/compare/v4.4.2...v4.4.3) (2026-11-30)
 
 
