@@ -1009,6 +1009,22 @@ describe('platform against the fake Leviton server', () => {
       return { requests: diagnostics.apiRequests, errors: diagnostics.apiErrors }
     }
 
+    /**
+     * Counts device writes that have settled. A write's request is counted in
+     * diagnostics before its promise settles, so once this reaches the number
+     * of writes sent, their samples are in.
+     */
+    function countSettledWrites(platform: LevitonDecoraSmartPlatform): () => number {
+      type Write = (...args: unknown[]) => Promise<unknown>
+      const { client } = platform as unknown as { client: { setDeviceState: Write } }
+      const original = client.setDeviceState.bind(client)
+      let settled = 0
+      client.setDeviceState = (...args) => original(...args).finally(() => {
+        settled++
+      })
+      return () => settled
+    }
+
     /** The one log line about a HomeKit tap on the device. */
     function tapLine(name: string): string | undefined {
       return homebridge.lines.find(line => line.level === 'info' && line.message.startsWith(`${name}: `) && line.message.includes('(HomeKit |'))?.message
@@ -1020,6 +1036,7 @@ describe('platform against the fake Leviton server', () => {
       // The first attempt gets a quick 502; Leviton applies the second, but its answer is lost.
       fake.failNext('setDevice', { status: 502, path: '/api/IotSwitches/1002' })
       loseAnswers(1002, true)
+      const settledWrites = countSettledWrites(platform)
       const before = apiCounts(platform)
       const started = Date.now()
 
@@ -1030,7 +1047,7 @@ describe('platform against the fake Leviton server', () => {
       expect(zoneTwoOn().value).toBe(true)
       expect(tapLine('Zone Two')).toMatch(/^Zone Two: ON \(HomeKit \| \d+ms, 2 attempts, ws confirmed\)$/)
       // The stopped request is counted once it settles, as one request that did not fail.
-      await waitFor(() => apiCounts(platform).requests > before.requests, 'the stopped request to be counted')
+      await waitFor(() => settledWrites() === 1, 'the stopped request to settle')
       expect(apiCounts(platform).errors).toBe(before.errors)
     })
 
@@ -1042,6 +1059,7 @@ describe('platform against the fake Leviton server', () => {
       fake.setDeviceState(1001, before)
       loseAnswers(1001, true)
       const light = serviceOf(homebridge.accessories, 'Zone One', 'Lightbulb')
+      const settledWrites = countSettledWrites(platform)
       const counts = apiCounts(platform)
       const started = Date.now()
 
@@ -1053,7 +1071,7 @@ describe('platform against the fake Leviton server', () => {
       expect(Date.now() - started).toBeLessThan(2500)
       expect(writesTo(1001)).toHaveLength(1)
       expect(tapLine('Zone One')).toMatch(/^Zone One: ON 30% \(HomeKit \| \d+ms\)$/)
-      await waitFor(() => apiCounts(platform).requests > counts.requests, 'the stopped request to be counted')
+      await waitFor(() => settledWrites() === 1, 'the stopped request to settle')
       expect(apiCounts(platform).errors).toBe(counts.errors)
     })
 

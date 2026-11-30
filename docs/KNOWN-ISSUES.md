@@ -191,7 +191,7 @@ No matching **warn** or **error** line appears in the log at default `loglevel: 
 
 ### What it means
 
-The `err` counter tracks **failed logical REST requests** (after retries are exhausted): timeouts, network blips, Leviton 5xx responses, or an answer that cannot be parsed. A HomeKit change that Leviton's WebSocket update confirms before its request is answered is not an error, even though the plugin stops that request. With one device list per poll, a home sends about 30 poll requests an hour, plus one for each HomeKit change, so an occasional error is an isolated transient failure.
+The `err` counter tracks **failed logical REST requests** (after retries are exhausted): timeouts, network blips, Leviton 5xx responses, or an answer that cannot be parsed. A HomeKit change that Leviton's WebSocket update confirms before its request is answered is not an error, even though the plugin stops that request. Each poll reads one device list per residence: about 30 an hour per residence while the WebSocket is connected (the default `connectedPollInterval` of 120 seconds), and 120 an hour while it is down. Each HomeKit change adds one request. An occasional error among them is an isolated transient failure.
 
 Each poll reads each residence's device list once. A list that cannot be read is logged at **`debug`** only:
 
