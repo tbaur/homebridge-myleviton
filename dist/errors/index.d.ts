@@ -114,6 +114,18 @@ export declare class ValidationError extends LevitonError {
     });
 }
 /**
+ * Abort reason for a request whose answer is no longer needed: what it asked
+ * for is already confirmed another way, such as Leviton's WebSocket update
+ * showing a write's change. Stopping the request is not a failure.
+ */
+export declare class AlreadyConfirmedError extends LevitonError {
+    readonly code = "ALREADY_CONFIRMED";
+    readonly isRetryable = false;
+    constructor(message?: string, options?: {
+        cause?: Error;
+    });
+}
+/**
  * Error factory for creating appropriate error types from API responses
  */
 export declare function createApiError(httpStatus: number, statusText: string, responseBody?: string): LevitonError;
