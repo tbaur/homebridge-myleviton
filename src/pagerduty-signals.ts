@@ -88,7 +88,7 @@ export class PagerDutySignals {
       ? process.getBuiltinModule('node:sqlite') as typeof Sqlite | undefined
       : undefined
     if (sqlite === undefined) {
-      this.disable('PagerDuty signals need Node 22.13 or later; not writing signals')
+      this.disable('PagerDuty signals need Node 22.13 or later: not writing signals')
     }
     const dir = join(this.options.storagePath, STORE_DIR, INTERFACE_ID)
     const file = join(dir, STORE_FILE)

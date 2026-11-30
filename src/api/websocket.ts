@@ -380,7 +380,7 @@ export class LevitonWebSocket {
               this.config.onTokenRejected?.()
             }
           }
-          this.logger.error('WebSocket opened but was not ready in time; reconnecting')
+          this.logger.error('WebSocket not ready in time: reconnecting')
           // terminate() emits close 1006, which runs the normal reconnect path.
           this.ws.terminate()
         } else {
@@ -437,7 +437,7 @@ export class LevitonWebSocket {
       // refresh, so retry on the slow long-tail schedule.
       if (code === 1008 || /unauth|forbidden|401|403/i.test(reasonStr)) {
         this.consecutiveAuthCloses++
-        const message = `WebSocket auth failed: ${code} ${reasonStr}; retrying in ${Math.round(this.config.maxReconnectDelay / 1000)}s`
+        const message = `WebSocket auth failed: ${code} ${reasonStr}. Trying again in ${Math.round(this.config.maxReconnectDelay / 1000)} seconds.`
         if (this.consecutiveAuthCloses === 1) {
           this.logger.warn(message)
         } else {
@@ -676,7 +676,7 @@ export class LevitonWebSocket {
 
     if (this.reconnectAttempt >= this.config.maxReconnectAttempts) {
       this.logger.warn(
-        `WebSocket unavailable after ${this.config.maxReconnectAttempts} attempts; scheduling long-tail retry in ${Math.round(this.config.maxReconnectDelay / 1000)}s`,
+        `WebSocket unavailable after ${this.config.maxReconnectAttempts} attempts: trying again in ${Math.round(this.config.maxReconnectDelay / 1000)} seconds`,
       )
       this.scheduleLongTailReconnect()
       return
@@ -774,7 +774,7 @@ export class LevitonWebSocket {
       }
       const silentMs = Date.now() - this.lastInboundAt
       if (silentMs > deadAfterMs) {
-        this.logger.warn(`WebSocket silent for ${Math.round(silentMs / 1000)}s; reconnecting`)
+        this.logger.warn(`WebSocket silent for ${Math.round(silentMs / 1000)}s: reconnecting`)
         // terminate() emits close 1006, which runs the normal reconnect path.
         this.ws.terminate()
         return

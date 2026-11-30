@@ -288,6 +288,8 @@ export interface ApiRequestOptions {
     retryBaseDelayMs?: number;
     /** Most attempts, the first included. Defaults to the client's `maxRetryAttempts`. */
     maxAttempts?: number;
+    /** Called as each attempt is sent, the first included. */
+    onAttempt?: () => void;
 }
 /**
  * Options for device write calls (`setPower`, `setBrightness`, `setDeviceState`)
@@ -303,5 +305,7 @@ export interface DeviceWriteOptions {
     attemptTimeoutMs?: number;
     /** Most attempts, the first included. Defaults to the client's `maxRetryAttempts`. */
     maxAttempts?: number;
+    /** Called as each attempt is sent, the first included. */
+    onAttempt?: () => void;
 }
 //# sourceMappingURL=index.d.ts.map

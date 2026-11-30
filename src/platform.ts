@@ -145,8 +145,8 @@ const CHANGE_SOURCE_LABELS: Record<ChangeSource, string> = {
   switchCommand: 'Switch applied command',
   switchTimer: 'Switch timer',
   switchSchedule: 'Switch schedule',
-  leviton: 'Leviton',
-  levitonOrSwitch: 'Leviton or switch',
+  leviton: 'Leviton app',
+  levitonOrSwitch: 'Leviton app or switch',
   otherApiClient: 'Other API client',
   pluginPoll: 'Plugin poll',
 }
@@ -582,7 +582,7 @@ export class LevitonDecoraSmartPlatform {
     } catch (error) {
       // An invalid configuration will not fix itself.
       if (error instanceof ConfigurationError) {
-        this.log.error(`Initialization failed and will not be retried automatically: ${sanitizeError(error)}`)
+        this.log.error(`Initialization failed, not trying again: ${sanitizeError(error)}`)
         if (!this.currentLoginResponse) {
           this.signInStoppedReason = 'the plugin configuration is invalid; see the Homebridge log'
           this.answerSignInWaiters(new Error(this.signInStoppedReason))
@@ -611,7 +611,7 @@ export class LevitonDecoraSmartPlatform {
         MAX_INIT_RETRY_MS,
       )
       this.log.warn(
-        `Initialization failed (attempt ${this.initAttempt}), retrying in ${Math.round(delay / 1000)}s: ${sanitizeError(error)}`,
+        `Initialization failed (attempt ${this.initAttempt}): ${sanitizeError(error)}. Trying again in ${Math.round(delay / 1000)} seconds.`,
       )
       this.scheduleInitializeRetry(delay)
     } finally {
@@ -724,7 +724,7 @@ export class LevitonDecoraSmartPlatform {
           existingAccessory.context.device = cacheableDevice(device)
           if (existingAccessory.context.missingSince !== undefined) {
             delete existingAccessory.context.missingSince
-            this.log.info(`"${existingAccessory.displayName}" is back in your My Leviton account`)
+            this.log.info(`${existingAccessory.displayName} is back in your My Leviton account`)
           }
           // Scrub any auth token persisted by older versions. The token is never
           // read from context (requests use the in-memory login response), and
@@ -874,13 +874,13 @@ export class LevitonDecoraSmartPlatform {
       } catch (err) {
         incomplete.push(`the residence list for account ${accountId} did not load`)
         this.log.warn(
-          `Could not list all residences for account ${accountId}: ${sanitizeError(err)}. Using known residence ids only.`,
+          `Could not list all residences for account ${accountId}: ${sanitizeError(err)}`,
         )
       }
 
       if (accountResidences.size === 0) {
         incomplete.push(`account ${accountId} has no residences`)
-        this.log.warn(`No residences found for account ${accountId}; skipping account`)
+        this.log.warn(`No residences found for account ${accountId}: skipping it`)
         continue
       }
       for (const id of accountResidences) {
@@ -1428,7 +1428,7 @@ export class LevitonDecoraSmartPlatform {
       this.attachCachedWriteHandlers(accessory)
     } catch (err) {
       this.log.warn(
-        `Could not prepare ${accessory.displayName} for HomeKit changes before startup finishes; changes made before then are not sent: ${sanitizeError(err)}`,
+        `Could not prepare ${accessory.displayName} for HomeKit changes before startup finishes: ${sanitizeError(err)}`,
       )
     }
   }
@@ -1572,7 +1572,7 @@ export class LevitonDecoraSmartPlatform {
 
       if (seen.has(accessory.UUID)) {
         duplicates.push(accessory)
-        this.log.debug(`Duplicate cache entry: "${accessory.displayName}" (UUID: ${accessory.UUID})`)
+        this.log.debug(`Duplicate cache entry: ${accessory.displayName} (UUID: ${accessory.UUID})`)
       } else {
         seen.add(accessory.UUID)
         unique.push(accessory)
@@ -1640,7 +1640,7 @@ export class LevitonDecoraSmartPlatform {
     if (!isComplete) {
       const because = incompleteReasons.length > 0 ? incompleteReasons.join('; ') : 'part of your account did not load'
       this.log.warn(
-        `Kept ${countOf(unlisted.length, 'cached accessory', 'cached accessories')} that ${unlisted.length === 1 ? 'is' : 'are'} not in Leviton's device list, because ${because}. Nothing is removed until a startup where every residence lists its devices. To remove an accessory now, use the Homebridge settings.`,
+        `Kept ${countOf(unlisted.length, 'cached accessory', 'cached accessories')} that ${unlisted.length === 1 ? 'is' : 'are'} not in Leviton's device list, because ${because}.`,
       )
       for (const accessory of unlisted) {
         // Any device not already missing probably still exists, so it is
@@ -1672,8 +1672,8 @@ export class LevitonDecoraSmartPlatform {
         accessory.context.missingSince = now
         this.api.updatePlatformAccessories([accessory])
         this.log.info(removalOn
-          ? `"${accessory.displayName}" is no longer in your My Leviton account. It stays in HomeKit for now and is removed at a startup at least 24 hours from now if it is still missing.`
-          : `"${accessory.displayName}" is no longer in your My Leviton account. It stays in HomeKit because removeMissingDevices is off; remove it in the Homebridge settings if the device is gone.`)
+          ? `${accessory.displayName} is no longer in your My Leviton account: removed at the first startup after 24 hours.`
+          : `${accessory.displayName} is no longer in your My Leviton account: 'removeMissingDevices' is off. Remove manually.`)
       } else if (now - missingSince >= MISSING_DEVICE_GRACE_MS) {
         due.push(accessory)
       }
@@ -1681,14 +1681,14 @@ export class LevitonDecoraSmartPlatform {
 
     let removing: PlatformAccessory[] = []
     if (due.length > 0) {
-      const names = due.map(accessory => `"${accessory.displayName}"`).join(', ')
+      const names = due.map(accessory => accessory.displayName).join(', ')
       if (!removalOn) {
         this.log.warn(
-          `${due.length} accessories have been missing from your My Leviton account for over 24 hours and were not removed, because removeMissingDevices is off: ${names}. Remove them in the Homebridge settings if the devices are gone.`,
+          `${due.length} accessories have been missing from your My Leviton account for over 24 hours: ${names}. Remove manually.`,
         )
       } else if (due.length > MAX_REMOVALS_PER_DISCOVERY) {
         this.log.warn(
-          `${due.length} accessories have been missing from your My Leviton account for over 24 hours, more than the ${MAX_REMOVALS_PER_DISCOVERY} the plugin removes at one startup, so none were removed: ${names}. Remove them in the Homebridge settings if the devices are gone.`,
+          `${due.length} accessories have been missing from your My Leviton account for over 24 hours, too many to remove at once: ${names}. Remove manually.`,
         )
       } else {
         removing = due
@@ -1696,7 +1696,7 @@ export class LevitonDecoraSmartPlatform {
     }
 
     for (const accessory of removing) {
-      this.log.info(`Removing "${accessory.displayName}" — no longer in your My Leviton account`)
+      this.log.info(`Removing ${accessory.displayName}: no longer in your My Leviton account`)
       this.removeCachedAccessory(accessory)
     }
     for (const accessory of unlisted) {
@@ -1778,7 +1778,7 @@ export class LevitonDecoraSmartPlatform {
       await this.setupBasicService(accessory, device, hap.Service.Switch, readStatus)
     } else {
       // Unknown model - treat as switch
-      this.log.info(`Unknown device model '${model}' for ${device.name}, treating as switch`)
+      this.log.info(`Unknown device model '${model}' for ${device.name}: treating it as a switch`)
       await this.setupBasicService(accessory, device, hap.Service.Switch, readStatus)
     }
   }
@@ -1827,7 +1827,7 @@ export class LevitonDecoraSmartPlatform {
       return this.statusFallback(fallbackStatus)
     }
     if (state.power === undefined) {
-      this.log.debug(`Leviton's status for ${device.name} had no power; keeping the last known state`)
+      this.log.debug(`Leviton's status for ${device.name} had no power: keeping the last known state`)
       return this.statusFallback(fallbackStatus)
     }
     return { ...state, power: state.power }
@@ -2199,6 +2199,8 @@ export class LevitonDecoraSmartPlatform {
     this.pruneRecentHomeKitCommands()
     this.diagnostics.command()
     let writeController: AbortController | undefined
+    // Requests sent for this write, retries and a resend after a new sign-in included.
+    let attempts = 0
     try {
       await this.withinWriteBudget(
         signal =>
@@ -2210,6 +2212,9 @@ export class LevitonDecoraSmartPlatform {
                 canRetry: isCurrent,
                 attemptTimeoutMs: WRITE_ATTEMPT_TIMEOUT_MS,
                 maxAttempts: WRITE_MAX_ATTEMPTS,
+                onAttempt: () => {
+                  attempts++
+                },
               })
             }, key),
           ),
@@ -2232,12 +2237,26 @@ export class LevitonDecoraSmartPlatform {
         power: state.power ?? (state.brightness !== undefined && state.brightness > 0 ? POWER_ON : undefined),
       })
       this.failedWriteTargets.delete(key)
-      const timing = confirmedByReport ? `Confirmed by Leviton after ${latency}ms` : `Round trip: ${latency}ms`
-      this.log.info(`${device.name}: ${label} (HomeKit | ${timing})`, {
+      // Which of Leviton's replies came first is only worth showing when a
+      // request had to be sent again: then it says whether one was answered,
+      // or the WebSocket update confirmed the write instead.
+      const details = [`${latency}ms`]
+      if (attempts > 1) {
+        details.push(`${attempts} attempts`)
+        if (confirmedByReport) {
+          details.push('ws confirmed')
+        }
+      }
+      this.log.info(`${device.name}: ${label} (HomeKit | ${details.join(', ')})`, {
         deviceId: device.id,
         operation,
         duration: latency,
+        attempts,
+        confirmedBy: confirmedByReport ? 'websocket' : 'answer',
       })
+      if (confirmedByReport) {
+        this.log.debug(`${device.name}: ${label} (HomeKit) ended on Leviton's WebSocket update: request cancelled`)
+      }
       answer()
     } catch (err) {
       // A newer command for this device already started (or this abort was it).
@@ -2484,7 +2503,7 @@ export class LevitonDecoraSmartPlatform {
       this.tokenExpiresAt = Date.now() + loginResponse.ttl * 1000
     } else {
       this.tokenExpiresAt = Date.now() + DEFAULT_TOKEN_TTL_SEC * 1000
-      this.log.debug(`Login response missing ttl; assuming ${DEFAULT_TOKEN_TTL_SEC}s token lifetime`)
+      this.log.debug(`Login response missing ttl: assuming ${DEFAULT_TOKEN_TTL_SEC}s token lifetime`)
     }
   }
 
@@ -2538,7 +2557,7 @@ export class LevitonDecoraSmartPlatform {
       if (resource !== undefined && this.refusedResources.has(resource)) {
         throw err
       }
-      this.log.debug('Leviton refused the token; signing in again')
+      this.log.debug('Leviton refused the token: signing in again')
       const login = await this.refreshToken()
       this.diagnostics.retry()
       try {
@@ -2546,7 +2565,7 @@ export class LevitonDecoraSmartPlatform {
       } catch (retryErr) {
         if (retryErr instanceof AuthenticationError && resource !== undefined) {
           this.refusedResources.add(resource)
-          this.log.debug(`Leviton refused ${resource} with a new token; it will not cause another sign-in`)
+          this.log.debug(`Leviton refused ${resource} with a new token: not signing in again for it`)
         }
         throw retryErr
       }
@@ -2557,10 +2576,10 @@ export class LevitonDecoraSmartPlatform {
   private signInFailureError(): Error {
     if (this.signInFailure === 'rejected') {
       return new AuthenticationError(
-        `Leviton rejected the sign-in; the plugin tries again within ${this.describeRetry()}`,
+        `Leviton rejected the sign-in. Trying again within ${this.describeRetry()}.`,
       )
     }
-    return new Error(`Could not sign in to My Leviton; the plugin tries again within ${this.describeRetry()}`)
+    return new Error(`Could not sign in to My Leviton. Trying again within ${this.describeRetry()}.`)
   }
 
   private describeRetry(): string {
@@ -2591,25 +2610,25 @@ export class LevitonDecoraSmartPlatform {
         this.signInFailure = 'rejected'
         this.signInRetryMs = SIGN_IN_RETRY_MIN_MS
         this.log.error(
-          `Leviton rejected the sign-in. Check the email and password in the plugin settings. The plugin tries again in ${this.describeRetry()}, then less often, up to every 30 minutes.`,
+          'Leviton rejected the sign-in. Check credentials in the plugin settings.',
         )
       } else {
         this.signInRetryMs = Math.min(this.signInRetryMs * 2, SIGN_IN_RETRY_MAX_MS)
-        this.log.warn(`Leviton still rejects the sign-in; trying again in ${this.describeRetry()}`)
+        this.log.warn(`Leviton still rejects the sign-in: trying again in ${this.describeRetry()}`)
       }
       this.answerSignInWaiters(this.signInFailureError())
     } else if (previous === 'rejected') {
       // A network failure says nothing about the password: keep the slower schedule.
-      this.log.debug(`Sign-in retry failed: ${sanitizeError(err)}; trying again in ${this.describeRetry()}`)
+      this.log.debug(`Sign-in retry failed: ${sanitizeError(err)}. Trying again in ${this.describeRetry()}.`)
     } else if (previous === null) {
       this.signInFailure = 'unavailable'
       this.signInRetryMs = SIGN_IN_UNAVAILABLE_RETRY_MIN_MS
       this.log.warn(
-        `Could not sign in to My Leviton: ${sanitizeError(err)}. The plugin tries again in ${this.describeRetry()}, then less often, up to every 5 minutes.`,
+        `Could not sign in to My Leviton: ${sanitizeError(err)}. Trying again in ${this.describeRetry()}.`,
       )
     } else {
       this.signInRetryMs = Math.min(this.signInRetryMs * 2, SIGN_IN_UNAVAILABLE_RETRY_MAX_MS)
-      this.log.debug(`Sign-in still fails: ${sanitizeError(err)}; trying again in ${this.describeRetry()}`)
+      this.log.debug(`Sign-in still fails: ${sanitizeError(err)}. Trying again in ${this.describeRetry()}.`)
     }
     this.scheduleSignInRetry()
   }
@@ -2759,7 +2778,7 @@ export class LevitonDecoraSmartPlatform {
       return
     }
     if (this.config.pollInterval === undefined && this.config.pollingInterval !== undefined) {
-      this.log.warn("Config option 'pollingInterval' is deprecated; use 'pollInterval' instead.")
+      this.log.warn("Config option 'pollingInterval' is deprecated: use 'pollInterval'")
     }
     const interval = this.disconnectedPollSeconds() * 1000
 
@@ -2831,9 +2850,8 @@ export class LevitonDecoraSmartPlatform {
         : this.client.getDeviceStatus(device.id, token),
       String(device.id),
     )
-    const roundTrip = Date.now() - requestedAt
     this.noteDeviceRequestSucceeded()
-    this.applyStatusRead(device, raw, requestedAt, roundTrip)
+    this.applyStatusRead(device, raw, requestedAt)
   }
 
   /**
@@ -2841,7 +2859,7 @@ export class LevitonDecoraSmartPlatform {
    * to HomeKit, unless a HomeKit write or a newer WebSocket update makes it out
    * of date. `requestedAt` is when the request that returned it was sent.
    */
-  private applyStatusRead(device: DeviceInfo, raw: unknown, requestedAt: number, roundTrip: number): void {
+  private applyStatusRead(device: DeviceInfo, raw: unknown, requestedAt: number): void {
     const { state, invalid } = readDeviceState(raw)
     if (invalid.length > 0) {
       this.log.debug(`Ignored a power or level that is not valid in the status read for ${device.name}: ${invalid.join(', ')}`)
@@ -2862,7 +2880,7 @@ export class LevitonDecoraSmartPlatform {
       if (matches) {
         this.recordTrustedState(String(device.id), state)
         this.applyDeviceUpdate({ id: device.id, power: state.power, brightness: state.brightness, occupancy: state.occupancy, motion: state.motion },
-          { source: 'pluginPoll', timing: `Round trip: ${roundTrip}ms` })
+          { source: 'pluginPoll' })
         return
       }
     }
@@ -2884,7 +2902,7 @@ export class LevitonDecoraSmartPlatform {
       brightness: state.brightness,
       occupancy: state.occupancy,
       motion: state.motion,
-    }, { source: 'pluginPoll', timing: `Round trip: ${roundTrip}ms` })
+    }, { source: 'pluginPoll' })
   }
 
   /**
@@ -2968,7 +2986,7 @@ export class LevitonDecoraSmartPlatform {
     // in more than one residence is taken from the residence it was last seen
     // in, otherwise from the last list that has it, as discovery does.
     const targetsById = new Map(pollTargets.map(device => [String(device.id), device]))
-    const listed = new Map<string, { device: DeviceInfo; record: unknown; residenceId: string; requestedAt: number; roundTrip: number }>()
+    const listed = new Map<string, { device: DeviceInfo; record: unknown; residenceId: string; requestedAt: number }>()
     const listedResidences = new Set<string>()
     const failedResidences = new Set<string>()
     for (const residenceId of this.pollResidenceIds) {
@@ -2986,7 +3004,6 @@ export class LevitonDecoraSmartPlatform {
         this.noteResidenceListFailed(residenceId, 'the answer was not a list')
         continue
       }
-      const roundTrip = Date.now() - requestedAt
       this.noteDeviceRequestSucceeded()
       this.noteResidenceListRead(residenceId)
       anyPollSucceeded = true
@@ -3001,12 +3018,12 @@ export class LevitonDecoraSmartPlatform {
         if (listed.get(key)?.residenceId === this.deviceResidence.get(key)) {
           continue
         }
-        listed.set(key, { device, record, residenceId, requestedAt, roundTrip })
+        listed.set(key, { device, record, residenceId, requestedAt })
       }
     }
     for (const [key, entry] of listed) {
       this.deviceResidence.set(key, entry.residenceId)
-      this.applyStatusRead(entry.device, entry.record, entry.requestedAt, entry.roundTrip)
+      this.applyStatusRead(entry.device, entry.record, entry.requestedAt)
       pollOk++
     }
 
@@ -3048,7 +3065,7 @@ export class LevitonDecoraSmartPlatform {
         if (unknownToLeviton && this.unconfirmedDeviceIds.has(id)) {
           this.unconfirmedDeviceIds.delete(id)
           this.unpolledDeviceIds.add(id)
-          this.log.info(`Stopped polling "${device.name}" until the next startup: it is not in Leviton's device list and Leviton does not know it`)
+          this.log.info(`Stopped polling ${device.name} until the next startup: not in Leviton's device list`)
         }
       }
     }
@@ -3084,7 +3101,7 @@ export class LevitonDecoraSmartPlatform {
     this.log.debug(`Could not read the device list for residence ${residenceId}: ${reason}`)
     if (failures === RESIDENCE_LIST_WARN_AFTER) {
       this.log.warn(
-        `Could not read the device list for residence ${residenceId} in ${failures} polls in a row; its devices keep their last state in Home until it can be read (${reason})`,
+        `Could not read the device list for residence ${residenceId} in ${failures} polls in a row: ${reason}`,
       )
     }
   }
@@ -3265,10 +3282,10 @@ export class LevitonDecoraSmartPlatform {
    */
   private handleWsTokenRejected(): void {
     if (this.lastSignInAt !== null && Date.now() - this.lastSignInAt < RECENT_SIGN_IN_MS) {
-      this.log.debug('WebSocket did not accept the token, but a sign-in just happened; not signing in again')
+      this.log.debug('WebSocket did not accept the token, but a sign-in just happened: not signing in again')
       return
     }
-    this.log.debug('WebSocket did not accept the token; signing in again')
+    this.log.debug('WebSocket did not accept the token: signing in again')
     this.refreshToken().then(
       () => this.log.info('Signed in again because the WebSocket did not accept the token'),
       err => {
@@ -3293,7 +3310,7 @@ export class LevitonDecoraSmartPlatform {
       // Changes made while the socket was down were never pushed; resync now
       // instead of waiting up to a full poll interval.
       if (!this.isShuttingDown) {
-        this.log.debug('WebSocket reconnected; resyncing device state')
+        this.log.debug('WebSocket reconnected: resyncing device state')
         void this.runPollCycle('reconnect')
       }
     } else if (!connected) {

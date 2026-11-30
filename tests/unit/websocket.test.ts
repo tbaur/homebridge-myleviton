@@ -1034,7 +1034,7 @@ describe('LevitonWebSocket', () => {
       expect(MockWebSocket.mockConstructor).toHaveBeenCalledTimes(4)
 
       expect(mockLogger.warn).toHaveBeenCalledWith(
-        expect.stringContaining('long-tail retry'),
+        expect.stringContaining('attempts: trying again in'),
       )
       ws.close()
     })

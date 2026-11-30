@@ -1777,7 +1777,7 @@ describe('Characteristic handlers for all device types', () => {
           device.id,
           'test-token',
           { power: 'ON' },
-          { signal: expect.any(AbortSignal), canRetry: expect.any(Function), attemptTimeoutMs: 2500, maxAttempts: 5 },
+          { signal: expect.any(AbortSignal), canRetry: expect.any(Function), attemptTimeoutMs: 2500, maxAttempts: 5, onAttempt: expect.any(Function) },
         )
         expect(callback).toHaveBeenCalledWith()
       })
@@ -1844,7 +1844,7 @@ describe('Characteristic handlers for all device types', () => {
           device.id,
           'test-token',
           { brightness: 75 },
-          { signal: expect.any(AbortSignal), canRetry: expect.any(Function), attemptTimeoutMs: 2500, maxAttempts: 5 },
+          { signal: expect.any(AbortSignal), canRetry: expect.any(Function), attemptTimeoutMs: 2500, maxAttempts: 5, onAttempt: expect.any(Function) },
         )
         expect(callback).toHaveBeenCalledWith()
       })
@@ -2159,7 +2159,7 @@ describe('Latency logging', () => {
     await setHandler!(true, jest.fn())
 
     expect(mockLog).toHaveBeenCalledWith(
-      expect.stringMatching(/^Test Light: ON \(HomeKit \| Round trip: \d+ms\)$/),
+      expect.stringMatching(/^Test Light: ON \(HomeKit \| \d+ms\)$/),
     )
   })
 
@@ -2188,7 +2188,7 @@ describe('Latency logging', () => {
     await brightnessHandler(75, jest.fn())
 
     expect(mockLog).toHaveBeenCalledWith(
-      expect.stringMatching(/^Test Dimmer: 75% \(HomeKit \| Round trip: \d+ms\)$/),
+      expect.stringMatching(/^Test Dimmer: 75% \(HomeKit \| \d+ms\)$/),
     )
   })
 
@@ -2264,9 +2264,9 @@ describe('Latency logging', () => {
     const elapsed = Date.now() - startTime
 
     const latencyLogCall = mockLog.mock.calls.find((call: string[]) =>
-      call[0]?.includes('Latency Test: OFF (HomeKit | Round trip:'),
+      call[0]?.startsWith('Latency Test: OFF (HomeKit | '),
     )
-    const match = latencyLogCall?.[0].match(/Round trip: (\d+)ms/)
+    const match = latencyLogCall?.[0].match(/\(HomeKit \| (\d+)ms\)/)
     expect(match).toBeTruthy()
     const reportedLatency = parseInt(match![1], 10)
     // The mocked write takes ~60ms; assert with margin on both sides so
@@ -2749,7 +2749,7 @@ describe('Latency logging', () => {
         await expect(internals.withTokenRetry(() => Promise.reject(new AuthenticationError('Unauthorized')))).rejects.toThrow('ECONNREFUSED')
         expect(mockLog.mock.calls.some((call: unknown[]) => String(call[0]).includes('Could not sign in to My Leviton'))).toBe(true)
         // Until the retry, a refused request fails at once and does not sign in.
-        await expect(internals.withTokenRetry(() => Promise.reject(new AuthenticationError('Unauthorized')))).rejects.toThrow('tries again within 15 seconds')
+        await expect(internals.withTokenRetry(() => Promise.reject(new AuthenticationError('Unauthorized')))).rejects.toThrow('Trying again within 15 seconds.')
         await expect(internals.refreshToken()).rejects.toThrow('Could not sign in')
         expect(mockClient.login).toHaveBeenCalledTimes(1)
 
@@ -2903,7 +2903,7 @@ describeWithSqlite('PagerDuty signals', () => {
     mocks.mockClient.getResidentialPermissions.mockRejectedValue(new AuthenticationError('Forbidden: Forbidden'))
     await launch(signalsConfig)
 
-    expect(mocks.mockLog).toHaveBeenCalledWith(expect.stringContaining('retrying in'))
+    expect(mocks.mockLog).toHaveBeenCalledWith(expect.stringContaining('Trying again in'))
     expect(readActive()).toEqual({ 'auth-failed': 1, 'cloud-offline': 0 })
   })
 
@@ -3151,8 +3151,9 @@ describe('Write budget, failed-write re-read, and reconnect resync', () => {
     beforeEach(() => {
       sentSignal = undefined
       // Every attempt gets no answer until it is cancelled.
-      mocks.mockClient.setDeviceState.mockImplementation((_id: string, _token: string, _state: unknown, options: { signal: AbortSignal }) => {
+      mocks.mockClient.setDeviceState.mockImplementation((_id: string, _token: string, _state: unknown, options: { signal: AbortSignal; onAttempt?: () => void }) => {
         sentSignal = options.signal
+        options.onAttempt?.()
         return new Promise((_resolve, reject) => {
           options.signal.addEventListener('abort', () => {
             const reason: unknown = options.signal.reason
@@ -3186,7 +3187,64 @@ describe('Write budget, failed-write re-read, and reconnect resync', () => {
       expect(callback).toHaveBeenCalledWith()
       expect(sentSignal?.aborted).toBe(true)
       expect(String((sentSignal?.reason as Error | undefined)?.message)).toContain('already reported')
-      expect(loggedLines().some(line => line.startsWith('Test Light: ON (HomeKit | Confirmed by Leviton after'))).toBe(true)
+      // One attempt: the line shows only the time.
+      expect(loggedLines().filter(line => line.includes('(HomeKit'))).toEqual([
+        expect.stringMatching(/^Test Light: ON \(HomeKit \| \d+ms\)$/),
+      ])
+    })
+
+    it('says at debug level that the WebSocket update ended the tap', async () => {
+      const debugPlatform = new LevitonDecoraSmartPlatform(mocks.mockLog, { ...validConfig, loglevel: 'debug' }, mocks.mockAPI)
+      debugPlatform.configureAccessory(mockAccessory(device))
+      const debugInternals = debugPlatform as unknown as Internals
+      debugInternals.currentLoginResponse = { id: 'test-token', userId: 'user-123', ttl: -1 }
+      debugInternals.residenceId = 'residence-123'
+      try {
+        const tap = debugInternals.createPowerSetter(device)(true, jest.fn())
+        await jest.advanceTimersByTimeAsync(WRITE_COALESCE_MS)
+        ;(debugInternals as unknown as Reports).handleWebSocketUpdate(echo({ power: 'ON' }))
+        await jest.advanceTimersByTimeAsync(0)
+        await tap
+
+        expect(loggedLines()).toContain("Test Light: ON (HomeKit) ended on Leviton's WebSocket update: request cancelled")
+      } finally {
+        debugInternals.cleanup()
+      }
+    })
+
+    it('shows the attempts, and ws confirmed, when an echo ends a tap whose request was sent again', async () => {
+      // The client sent the request twice and is still waiting for an answer.
+      mocks.mockClient.setDeviceState.mockImplementation((_id: string, _token: string, _state: unknown, options: { signal: AbortSignal; onAttempt?: () => void }) => {
+        options.onAttempt?.()
+        options.onAttempt?.()
+        return new Promise((_resolve, reject) => {
+          options.signal.addEventListener('abort', () => reject(new Error('aborted')))
+        })
+      })
+      const callback = jest.fn()
+      const tap = internals.createPowerSetter(device)(true, callback)
+      await jest.advanceTimersByTimeAsync(WRITE_COALESCE_MS)
+
+      reports().handleWebSocketUpdate(echo({ power: 'ON' }))
+      await jest.advanceTimersByTimeAsync(0)
+      await tap
+
+      expect(callback).toHaveBeenCalledWith()
+      expect(loggedLines()).toContainEqual(expect.stringMatching(/^Test Light: ON \(HomeKit \| \d+ms, 2 attempts, ws confirmed\)$/))
+    })
+
+    it('shows the attempts when a request sent again gets the answer', async () => {
+      mocks.mockClient.setDeviceState.mockImplementation((_id: string, _token: string, _state: unknown, options: { onAttempt?: () => void }) => {
+        options.onAttempt?.()
+        options.onAttempt?.()
+        return Promise.resolve({ power: 'ON', brightness: 50 })
+      })
+
+      await settle(internals.createPowerSetter(device)(true, jest.fn()))
+
+      expect(loggedLines().filter(line => line.includes('(HomeKit'))).toEqual([
+        expect.stringMatching(/^Test Light: ON \(HomeKit \| \d+ms, 2 attempts\)$/),
+      ])
     })
 
     it('ends a tap with a level on a light that was off, on the echo that shows both', async () => {
@@ -3202,7 +3260,7 @@ describe('Write budget, failed-write re-read, and reconnect resync', () => {
       await tap
 
       expect(callback.mock.calls).toEqual([[], []])
-      expect(loggedLines().some(line => line.startsWith('Test Light: ON 30% (HomeKit | Confirmed by Leviton after'))).toBe(true)
+      expect(loggedLines()).toContainEqual(expect.stringMatching(/^Test Light: ON 30% \(HomeKit \| \d+ms\)$/))
     })
 
     it('ends a tap with a level on a light that was on, once the level and power echoes have both come', async () => {
@@ -3340,12 +3398,12 @@ describe('Write budget, failed-write re-read, and reconnect resync', () => {
         device.id,
         'test-token',
         { power: 'ON', brightness: 30 },
-        { signal: expect.any(AbortSignal), canRetry: expect.any(Function), attemptTimeoutMs: 2500, maxAttempts: 5 },
+        { signal: expect.any(AbortSignal), canRetry: expect.any(Function), attemptTimeoutMs: 2500, maxAttempts: 5, onAttempt: expect.any(Function) },
       )
       expect(onCallback).toHaveBeenCalledWith()
       expect(levelCallback).toHaveBeenCalledWith()
       expect(loggedLines().filter(line => line.includes('(HomeKit'))).toEqual([
-        expect.stringMatching(/^Test Light: ON 30% \(HomeKit \| Round trip: \d+ms\)$/),
+        expect.stringMatching(/^Test Light: ON 30% \(HomeKit \| \d+ms\)$/),
       ])
     })
 
@@ -3660,7 +3718,7 @@ describe('Write budget, failed-write re-read, and reconnect resync', () => {
       push({ power: 'OFF', sender: 'cloud', hasClientId: true })
 
       expect(changeLines()).toEqual([
-        'Test Light: ON (Leviton | Delivery: 45ms)',
+        'Test Light: ON (Leviton app | Delivery: 45ms)',
         'Test Light: OFF (Other API client)',
       ])
     })
@@ -3687,7 +3745,7 @@ describe('Write budget, failed-write re-read, and reconnect resync', () => {
       await jest.advanceTimersByTimeAsync(1000)
       push({ brightness: 7, sender: 'switch', changeReason: 3 })
 
-      expect(changeLines()).toEqual(['Test Light: ON (Leviton)', 'Test Light: 7% (Leviton)'])
+      expect(changeLines()).toEqual(['Test Light: ON (Leviton app)', 'Test Light: 7% (Leviton app)'])
     })
 
     it('does not give a cloud command\'s label to a switch report that disagrees with it', async () => {
@@ -3698,7 +3756,7 @@ describe('Write budget, failed-write re-read, and reconnect resync', () => {
       push({ power: 'ON', sender: 'switch', changeReason: 1 })
 
       expect(changeLines()).toEqual([
-        'Test Light: ON (Leviton)',
+        'Test Light: ON (Leviton app)',
         'Test Light: OFF (Switch applied command)',
         'Test Light: ON (At switch)',
       ])
@@ -3712,7 +3770,7 @@ describe('Write budget, failed-write re-read, and reconnect resync', () => {
       expect(classify({ brightness: 7, sender: 'switch' })).toBe('atSwitch')
     })
 
-    it('labels a frame that shows no sender as Leviton or switch', () => {
+    it('labels a frame that shows no sender as Leviton app or switch', () => {
       expect(classify({ power: 'ON' })).toBe('levitonOrSwitch')
       expect(classify({ brightness: 40 })).toBe('levitonOrSwitch')
     })
@@ -3733,7 +3791,7 @@ describe('Write budget, failed-write re-read, and reconnect resync', () => {
       expect(changeLines()).toEqual(['Test Light: ON (At switch)', 'Test Light: OFF (At switch)'])
     })
 
-    it('labels a change found by the status read as Plugin poll with its round trip', async () => {
+    it('labels a change found by the status read as Plugin poll', async () => {
       mocks.mockClient.getDeviceStatus.mockImplementation(
         () => new Promise(resolve => setTimeout(() => resolve({ power: 'ON' }), 250)),
       )
@@ -3741,7 +3799,7 @@ describe('Write budget, failed-write re-read, and reconnect resync', () => {
       await jest.advanceTimersByTimeAsync(250)
       await poll
 
-      expect(changeLines()).toEqual(['Test Light: ON (Plugin poll | Round trip: 250ms)'])
+      expect(changeLines()).toEqual(['Test Light: ON (Plugin poll)'])
     })
   })
 
@@ -3755,7 +3813,7 @@ describe('Write budget, failed-write re-read, and reconnect resync', () => {
       ;(internals as unknown as { handleWebSocketUpdate: (p: object) => void })
         .handleWebSocketUpdate({ id: device.id, power: 'ON', sender: 'cloud' })
 
-      expect(externalLines()).toEqual(['Test Light: ON (Leviton)'])
+      expect(externalLines()).toEqual(['Test Light: ON (Leviton app)'])
     })
 
     it('does not log the echo of a write that is still running past 5s', async () => {
