@@ -382,19 +382,41 @@ describe('LevitonApiClient', () => {
       await expect(client.getDevices('res1', 'token123')).rejects.toThrow(ApiParseError)
     })
 
-    it('should handle 5xx errors and trip circuit breaker', async () => {
-      // Make 5 failures to trip circuit breaker
+    it('keeps sending reads after five 5xx failures open the circuit breaker', async () => {
       for (let i = 0; i < 5; i++) {
         mockErrorResponse(500, 'Server Error')
-      }
-
-      for (let i = 0; i < 5; i++) {
         await expect(client.getDevices('res1', 'token123')).rejects.toThrow(ApiResponseError)
       }
+      expect(client.getStatus().circuitBreaker.state).toBe('OPEN')
 
-      // Next request should fail due to circuit breaker
-      mockJsonResponse([]) // This won't be called
-      await expect(client.getDevices('res1', 'token123')).rejects.toThrow(/circuit breaker/i)
+      // During a load balancer burst about half of requests still succeed.
+      mockJsonResponse([])
+      await expect(client.getDevices('res1', 'token123')).resolves.toEqual([])
+      expect(mockFetch).toHaveBeenCalledTimes(6)
+    })
+
+    it('logs that requests continue when the breaker opens, and when Leviton works again', async () => {
+      let now = 1_000_000
+      const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => now)
+      try {
+        const logger = { warn: jest.fn(), info: jest.fn(), debug: jest.fn() }
+        const loggedClient = new LevitonApiClient({ timeout: 1000, maxRetryAttempts: 1, logger })
+        for (let i = 0; i < 5; i++) {
+          mockErrorResponse(502, 'Bad Gateway')
+          await expect(loggedClient.getDevices('res1', 'token123')).rejects.toThrow(ApiResponseError)
+        }
+        expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('the plugin keeps sending requests'))
+
+        now += 30_000
+        for (let i = 0; i < 3; i++) {
+          mockJsonResponse([])
+          await loggedClient.getDevices('res1', 'token123')
+        }
+        expect(loggedClient.getStatus().circuitBreaker.state).toBe('CLOSED')
+        expect(logger.info).toHaveBeenCalledWith(expect.stringContaining('Leviton requests work again'))
+      } finally {
+        nowSpy.mockRestore()
+      }
     })
   })
 
@@ -550,7 +572,7 @@ describe('LevitonApiClient', () => {
         mockErrorResponse(502, 'Bad Gateway')
         await expect(breakerClient.getDevices('res1', 'token123')).rejects.toThrow(ApiResponseError)
       }
-      await expect(breakerClient.getDevices('res1', 'token123')).rejects.toThrow(/circuit breaker/i)
+      expect(breakerClient.getStatus().circuitBreaker.state).toBe('OPEN')
       mockJsonResponse({ power: 'ON' })
 
       await expect(breakerClient.setPower('dev1', 'token123', true)).resolves.toEqual({ power: 'ON' })
@@ -711,7 +733,7 @@ describe('LevitonApiClient', () => {
       expect(metrics.mock.calls[0][0].networked).toBe(true)
     })
 
-    it('reports networked=false for a pre-flight circuit-breaker rejection', async () => {
+    it('reports networked=true for a read sent while the circuit breaker is open', async () => {
       const metrics = jest.fn()
       const metricsClient = new LevitonApiClient({ timeout: 1000, maxRetryAttempts: 1, metrics })
 
@@ -722,14 +744,12 @@ describe('LevitonApiClient', () => {
       }
 
       metrics.mockClear()
-      // The next request is rejected before any fetch is attempted.
-      await expect(metricsClient.getDevices('res1', 'token123')).rejects.toThrow(ApiResponseError)
+      mockJsonResponse([])
+      await expect(metricsClient.getDevices('res1', 'token123')).resolves.toEqual([])
 
-      expect(mockFetch).toHaveBeenCalledTimes(5)
+      expect(mockFetch).toHaveBeenCalledTimes(6)
       expect(metrics).toHaveBeenCalledTimes(1)
-      const sample = metrics.mock.calls[0][0]
-      expect(sample.ok).toBe(false)
-      expect(sample.networked).toBe(false)
+      expect(metrics.mock.calls[0][0]).toMatchObject({ ok: true, networked: true })
     })
 
     it('reports networked=false for a pre-flight rate-limit rejection', async () => {
@@ -785,7 +805,7 @@ describe('LevitonApiClient', () => {
         mockErrorResponse(500, 'Server Error')
         await expect(breakerClient.getDevices('res1', 'token123')).rejects.toThrow(ApiResponseError)
       }
-      await expect(breakerClient.getDevices('res1', 'token123')).rejects.toThrow('circuit breaker open')
+      expect(breakerClient.getStatus().circuitBreaker.state).toBe('OPEN')
       now += 30_000
     }
 
@@ -801,30 +821,6 @@ describe('LevitonApiClient', () => {
       mockJsonResponse([])
       await expect(breakerClient.getDevices('res1', 'token123')).resolves.toEqual([])
       expect(breakerClient.getStatus().circuitBreaker.state).toBe('CLOSED')
-    })
-
-    it('gives back the half-open slot when the caller cancels a probe', async () => {
-      const breakerClient = new LevitonApiClient({ timeout: 60000, maxRetryAttempts: 1 })
-      await tripBreaker(breakerClient)
-
-      for (let i = 0; i < 3; i++) {
-        const controller = new AbortController()
-        mockFetch.mockImplementationOnce((_url: string, init: RequestInit) =>
-          new Promise((_resolve, reject) => {
-            init.signal?.addEventListener('abort', () => {
-              const error = new Error('aborted')
-              error.name = 'AbortError'
-              reject(error)
-            })
-          }),
-        )
-        const pending = breakerClient.setPower('dev1', 'token123', true, { signal: controller.signal })
-        controller.abort(new Error('cancelled'))
-        await expect(pending).rejects.toThrow('cancelled')
-      }
-
-      mockJsonResponse([])
-      await expect(breakerClient.getDevices('res1', 'token123')).resolves.toEqual([])
     })
   })
 

@@ -1376,12 +1376,15 @@ class LevitonDecoraSmartPlatform {
             const because = incompleteReasons.length > 0 ? incompleteReasons.join('; ') : 'part of your account did not load';
             this.log.warn(`Kept ${countOf(unlisted.length, 'cached accessory', 'cached accessories')} that ${unlisted.length === 1 ? 'is' : 'are'} not in Leviton's device list, because ${because}. Nothing is removed until a startup where every residence lists its devices. To remove an accessory now, use the Homebridge settings.`);
             for (const accessory of unlisted) {
-                // A device that was already missing keeps its last state; any other
-                // one probably still exists, so its state is read and it is polled.
+                // Any device not already missing probably still exists, so it is
+                // polled. Its state is not read one by one here: the list that would
+                // have shown it failed, and reading every such device in turn during
+                // an outage can hold up startup for minutes. It keeps its cached state
+                // until a poll reads it.
                 if (accessory.context.missingSince === undefined) {
                     this.unconfirmedDeviceIds.add(String(accessory.context.device?.id));
                 }
-                await this.setupService(accessory, accessory.context.missingSince === undefined);
+                await this.setupService(accessory, false);
             }
             return 0;
         }
@@ -2027,8 +2030,7 @@ class LevitonDecoraSmartPlatform {
         }
         const timer = setTimeout(() => {
             this.writeRecheckTimers.delete(String(device.id));
-            // Writes bypass the circuit breaker, so the read that shows what a
-            // failed write did must too: polls failing in the same burst may hold it open.
+            // Not counted in the circuit breaker's health tracking, like the write itself.
             this.fetchAndApplyDeviceStatus(device, { bypassCircuitBreaker: true }).catch(err => {
                 this.log.debug(`Re-read after failed write skipped for ${device.name}: ${(0, sanitizers_1.sanitizeError)(err)}`);
             });

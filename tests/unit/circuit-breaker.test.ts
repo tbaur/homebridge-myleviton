@@ -93,46 +93,17 @@ describe('CircuitBreaker', () => {
       expect(breaker.state).toBe(CircuitState.HALF_OPEN)
     })
 
-    it('should limit requests in half-open', () => {
-      const breaker = new CircuitBreaker({ 
-        failureThreshold: 1,
-        resetTimeout: 1000,
-        halfOpenMax: 2,
-      })
-      
-      breaker.recordFailure()
-      jest.advanceTimersByTime(1100)
-      
-      // First requests allowed
-      expect(breaker.canRequest()).toBe(true)
-      breaker.trackHalfOpenRequest()
-      expect(breaker.canRequest()).toBe(true)
-      breaker.trackHalfOpenRequest()
-      
-      // Third blocked
-      expect(breaker.canRequest()).toBe(false)
-    })
+    it('keeps only the recent failures while open', () => {
+      const breaker = new CircuitBreaker({ failureThreshold: 1, resetTimeout: 30000, failureWindow: 60000 })
 
-    it('reopens a half-open slot when a probe is released', () => {
-      const breaker = new CircuitBreaker({
-        failureThreshold: 1,
-        resetTimeout: 1000,
-        halfOpenMax: 1,
-      })
+      // Requests keep going while open, so failures keep coming in.
+      for (let i = 0; i < 200; i++) {
+        breaker.recordFailure()
+        jest.advanceTimersByTime(10_000)
+      }
 
-      breaker.recordFailure()
-      jest.advanceTimersByTime(1100)
-      expect(breaker.canRequest()).toBe(true)
-      breaker.trackHalfOpenRequest()
-      expect(breaker.canRequest()).toBe(false)
-
-      breaker.releaseHalfOpenRequest()
-      expect(breaker.canRequest()).toBe(true)
-      expect(breaker.state).toBe(CircuitState.HALF_OPEN)
-
-      // A release with no slot taken does nothing.
-      breaker.releaseHalfOpenRequest()
-      expect(breaker.getStatus().halfOpenRequests).toBe(0)
+      expect(breaker.state).toBe(CircuitState.OPEN)
+      expect(breaker.getStatus().failures).toBeLessThanOrEqual(7)
     })
 
     it('should close after enough successes in half-open', () => {
@@ -201,7 +172,6 @@ describe('CircuitBreaker', () => {
         failures: 2,
         successes: 0,
         lastFailureTime: expect.any(Number),
-        halfOpenRequests: 0,
         isOpen: false,
         remainingResetTime: null,
       })

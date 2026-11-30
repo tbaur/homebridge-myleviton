@@ -104,7 +104,7 @@ export declare class DiagnosticsCollector {
      * Record a single API request outcome and its wall-clock duration. Fires for
      * every request, including timeouts and errors (ok === false). Latency is only
      * sampled when a network fetch was actually attempted (`networked`), so
-     * instant pre-flight rejections (breaker open, rate limited) don't skew
+     * instant pre-flight rejections (rate limited) don't skew
      * percentiles.
      */
     apiRequest(latencyMs: number, ok: boolean, networked?: boolean): void;

@@ -301,7 +301,7 @@ Health is `degraded` (otherwise `healthy`) if any of the following hold, and eac
 
 | Reason | Condition |
 |--------|-----------|
-| `circuitBreakerOpen` | The API circuit breaker is open |
+| `circuitBreakerOpen` | Several Leviton requests failed recently (the circuit breaker is open); requests continue |
 | `webSocketDown` | The WebSocket has been disconnected for more than 60s |
 | `apiErrorRateHigh` | Recent API error rate exceeds 50% (with a minimum sample size) |
 | `tokenRefreshFailing` | The last sign-in failed; it is tried again on a schedule while requests keep using the current token |
@@ -438,7 +438,7 @@ While Leviton rejects the email and password, sign-in is tried again after 1 min
 | **Rate Limiting** | 300 writes/minute to prevent API throttling |
 | **Response Caching** | 2-second TTL reduces redundant API calls |
 | **Request Deduplication** | Identical concurrent requests share one API call |
-| **Circuit Breaker** | Stops reads (polls and discovery) during API outages, auto-recovers; transitions logged. HomeKit writes, and the re-read after a failed write, are always sent |
+| **Circuit Breaker** | Tracks when Leviton requests start failing and logs it (`Leviton requests are failing`) and when they work again. It never stops a request: polls, discovery and HomeKit writes keep going |
 | **Account Isolation** | Each client owns its circuit breaker, rate limiter, and cache |
 | **Auto-Reconnect** | WebSocket reconnects with exponential backoff |
 | **Token Refresh** | Proactive token refresh before expiration |
