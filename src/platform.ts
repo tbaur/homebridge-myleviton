@@ -17,7 +17,7 @@ import { createStructuredLogger, StructuredLogger } from './utils/logger'
 import { sanitizeError, sanitizeHapName, isValidHapName } from './utils/sanitizers'
 import { clampLevel, isRecord, readDeviceState, validateConfig as validateConfigSchema } from './utils/validators'
 import type { DeviceStateRead } from './utils/validators'
-import { AuthenticationError, ConfigurationError, ApiResponseError, TimeoutError } from './errors'
+import { AlreadyConfirmedError, AuthenticationError, ConfigurationError, ApiResponseError, TimeoutError } from './errors'
 import type {
   LevitonConfig,
   DeviceInfo,
@@ -188,7 +188,6 @@ const NOT_SIGNED_IN_MESSAGE = 'not signed in to My Leviton yet'
 
 /** Abort reason when a newer HomeKit command replaces an in-flight write. */
 const WRITE_SUPERSEDED_MESSAGE = 'Write superseded by a newer HomeKit command'
-const WRITE_CONFIRMED_MESSAGE = 'Leviton already reported the requested state'
 const REPLACED_WRITE_TIMEOUT_MESSAGE = 'A newer HomeKit command for this device did not finish in time'
 
 // Removing an accessory also removes it from its room, scenes and automations
@@ -2400,9 +2399,10 @@ export class LevitonDecoraSmartPlatform {
     } finally {
       clearTimeout(timer)
       controller.signal.removeEventListener('abort', onAbort)
-      // Leviton already reported the requested state: stop the request and its retries.
+      // Leviton already reported the requested state: stop the request and its
+      // retries. The abort reason tells the client that this is not a failure.
       if (confirmedFirst && !controller.signal.aborted) {
-        controller.abort(new Error(WRITE_CONFIRMED_MESSAGE))
+        controller.abort(new AlreadyConfirmedError())
       }
     }
   }

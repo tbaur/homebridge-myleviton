@@ -8,7 +8,7 @@
  * @fileoverview Structured error hierarchy for better error handling
  */
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.ValidationError = exports.ConfigurationError = exports.ApiResponseError = exports.ApiParseError = exports.TimeoutError = exports.NetworkError = exports.RateLimitError = exports.AuthenticationError = exports.LevitonError = void 0;
+exports.AlreadyConfirmedError = exports.ValidationError = exports.ConfigurationError = exports.ApiResponseError = exports.ApiParseError = exports.TimeoutError = exports.NetworkError = exports.RateLimitError = exports.AuthenticationError = exports.LevitonError = void 0;
 exports.createApiError = createApiError;
 const sanitizers_1 = require("../utils/sanitizers");
 /**
@@ -154,6 +154,19 @@ class ValidationError extends LevitonError {
     }
 }
 exports.ValidationError = ValidationError;
+/**
+ * Abort reason for a request whose answer is no longer needed: what it asked
+ * for is already confirmed another way, such as Leviton's WebSocket update
+ * showing a write's change. Stopping the request is not a failure.
+ */
+class AlreadyConfirmedError extends LevitonError {
+    code = 'ALREADY_CONFIRMED';
+    isRetryable = false;
+    constructor(message = 'Leviton already reported the requested state', options) {
+        super(message, options);
+    }
+}
+exports.AlreadyConfirmedError = AlreadyConfirmedError;
 /**
  * Error factory for creating appropriate error types from API responses
  */

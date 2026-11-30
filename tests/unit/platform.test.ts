@@ -14,6 +14,7 @@ jest.mock('../../src/api/websocket')
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
+import { AlreadyConfirmedError } from '../../src/errors'
 import { LevitonDecoraSmartPlatform, registerPlatform } from '../../src/platform'
 import type { LevitonConfig } from '../../src/types'
 import type { HomebridgeAPI, PlatformAccessory } from '../../src/types/hap'
@@ -3187,6 +3188,8 @@ describe('Write budget, failed-write re-read, and reconnect resync', () => {
       expect(callback).toHaveBeenCalledWith()
       expect(sentSignal?.aborted).toBe(true)
       expect(String((sentSignal?.reason as Error | undefined)?.message)).toContain('already reported')
+      // The reason tells the client the stopped request did not fail, so diagnostics do not count it as an error.
+      expect(sentSignal?.reason).toBeInstanceOf(AlreadyConfirmedError)
       // One attempt: the line shows only the time.
       expect(loggedLines().filter(line => line.includes('(HomeKit'))).toEqual([
         expect.stringMatching(/^Test Light: ON \(HomeKit \| \d+ms\)$/),

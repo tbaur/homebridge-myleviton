@@ -176,7 +176,6 @@ const WRITE_COALESCE_MS = 50;
 const NOT_SIGNED_IN_MESSAGE = 'not signed in to My Leviton yet';
 /** Abort reason when a newer HomeKit command replaces an in-flight write. */
 const WRITE_SUPERSEDED_MESSAGE = 'Write superseded by a newer HomeKit command';
-const WRITE_CONFIRMED_MESSAGE = 'Leviton already reported the requested state';
 const REPLACED_WRITE_TIMEOUT_MESSAGE = 'A newer HomeKit command for this device did not finish in time';
 // Removing an accessory also removes it from its room, scenes and automations
 // in Home, so a device must be missing from complete discoveries at least this
@@ -2111,9 +2110,10 @@ class LevitonDecoraSmartPlatform {
         finally {
             clearTimeout(timer);
             controller.signal.removeEventListener('abort', onAbort);
-            // Leviton already reported the requested state: stop the request and its retries.
+            // Leviton already reported the requested state: stop the request and its
+            // retries. The abort reason tells the client that this is not a failure.
             if (confirmedFirst && !controller.signal.aborted) {
-                controller.abort(new Error(WRITE_CONFIRMED_MESSAGE));
+                controller.abort(new errors_1.AlreadyConfirmedError());
             }
         }
     }

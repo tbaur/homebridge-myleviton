@@ -184,14 +184,14 @@ The switch reported that it applied a command from Leviton's cloud, but no comma
 With `diagnosticsInterval` enabled, a health heartbeat may show a small error count with otherwise healthy status:
 
 ```
-[myleviton] Health: healthy | devices 12/53 on | ws connected | api p50 103ms p95 336ms (req 6602, err 1)
+[myleviton] Health: healthy | devices 12/40 on | ws connected | api p50 350ms p95 520ms (req 38, err 1)
 ```
 
 No matching **warn** or **error** line appears in the log at default `loglevel: "info"`.
 
 ### What it means
 
-The `err` counter tracks **failed logical REST requests** (after retries are exhausted): timeouts, network blips, Leviton 5xx responses, or an answer that cannot be parsed. One error in thousands of requests is an isolated transient failure.
+The `err` counter tracks **failed logical REST requests** (after retries are exhausted): timeouts, network blips, Leviton 5xx responses, or an answer that cannot be parsed. A HomeKit change that Leviton's WebSocket update confirms before its request is answered is not an error, even though the plugin stops that request. Each poll reads one device list per residence: about 30 an hour per residence while the WebSocket is connected (the default `connectedPollInterval` of 120 seconds), and 120 an hour while it is down. Each HomeKit change adds one request. An occasional error among them is an isolated transient failure.
 
 Each poll reads each residence's device list once. A list that cannot be read is logged at **`debug`** only:
 

@@ -227,7 +227,10 @@ class LevitonApiClient {
             return result;
         }
         finally {
-            this.config.metrics({ durationMs: Date.now() - startTime, ok, networked });
+            // A request stopped because its outcome is already confirmed did not fail.
+            const { signal } = requestOptions;
+            const confirmed = signal?.aborted === true && signal.reason instanceof errors_1.AlreadyConfirmedError;
+            this.config.metrics({ durationMs: Date.now() - startTime, ok: ok || confirmed, networked });
         }
     }
     /**

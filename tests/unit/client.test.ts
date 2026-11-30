@@ -11,6 +11,7 @@ import {
   readBoundedText,
 } from '../../src/api/client'
 import {
+  AlreadyConfirmedError,
   AuthenticationError,
   RateLimitError,
   NetworkError,
@@ -696,6 +697,35 @@ describe('LevitonApiClient', () => {
 
       expect(metrics).toHaveBeenCalledTimes(1)
       expect(metrics.mock.calls[0][0].ok).toBe(false)
+    })
+
+    it.each([
+      ['as a success when it is stopped because its outcome is already confirmed', () => new AlreadyConfirmedError(), true],
+      ['as an error when it is stopped for any other reason', () => new Error('Write superseded by a newer HomeKit command'), false],
+    ])('counts a write %s', async (_name, reason, ok) => {
+      const metrics = jest.fn()
+      const metricsClient = new LevitonApiClient({ timeout: 1000, maxRetryAttempts: 1, metrics })
+      // The request gets no answer until it is stopped.
+      mockFetch.mockImplementationOnce((_url: string, init: { signal?: AbortSignal }) => new Promise((_resolve, reject) => {
+        init.signal?.addEventListener('abort', () => {
+          const error = new Error('aborted')
+          error.name = 'AbortError'
+          reject(error)
+        })
+      }))
+      const controller = new AbortController()
+
+      const pending = metricsClient.setPower('dev1', 'token123', true, { signal: controller.signal })
+      const settled = expect(pending).rejects.toBeInstanceOf(Error)
+      for (let i = 0; i < 50 && mockFetch.mock.calls.length === 0; i++) {
+        await new Promise(resolve => setImmediate(resolve))
+      }
+      expect(mockFetch).toHaveBeenCalledTimes(1)
+      controller.abort(reason())
+      await settled
+
+      expect(metrics).toHaveBeenCalledTimes(1)
+      expect(metrics.mock.calls[0][0]).toMatchObject({ ok, networked: true })
     })
 
     it('fires once per logical request even when retries occur', async () => {

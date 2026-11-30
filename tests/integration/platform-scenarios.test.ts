@@ -1003,17 +1003,41 @@ describe('platform against the fake Leviton server', () => {
       fake.failNext('setDevice', { status: 504, delayMs: 9000, path }, 4)
     }
 
+    /** The API request and error counts that the health heartbeat reports from. */
+    function apiCounts(platform: LevitonDecoraSmartPlatform): { requests: number; errors: number } {
+      const { diagnostics } = platform as unknown as { diagnostics: { apiRequests: number; apiErrors: number } }
+      return { requests: diagnostics.apiRequests, errors: diagnostics.apiErrors }
+    }
+
+    /**
+     * Counts device writes that have settled. A write's request is counted in
+     * diagnostics before its promise settles, so once this reaches the number
+     * of writes sent, their samples are in.
+     */
+    function countSettledWrites(platform: LevitonDecoraSmartPlatform): () => number {
+      type Write = (...args: unknown[]) => Promise<unknown>
+      const { client } = platform as unknown as { client: { setDeviceState: Write } }
+      const original = client.setDeviceState.bind(client)
+      let settled = 0
+      client.setDeviceState = (...args) => original(...args).finally(() => {
+        settled++
+      })
+      return () => settled
+    }
+
     /** The one log line about a HomeKit tap on the device. */
     function tapLine(name: string): string | undefined {
       return homebridge.lines.find(line => line.level === 'info' && line.message.startsWith(`${name}: `) && line.message.includes('(HomeKit |'))?.message
     }
 
     it('succeeds on Leviton\'s echo of the change, and says so when the request had to be sent again', async () => {
-      await startPlatform()
+      const platform = await startPlatform()
       fake.setDeviceState(1002, { power: 'OFF' })
       // The first attempt gets a quick 502; Leviton applies the second, but its answer is lost.
       fake.failNext('setDevice', { status: 502, path: '/api/IotSwitches/1002' })
       loseAnswers(1002, true)
+      const settledWrites = countSettledWrites(platform)
+      const before = apiCounts(platform)
       const started = Date.now()
 
       await expect(homekitWrite(zoneTwoOn(), true)).resolves.toBeUndefined()
@@ -1022,16 +1046,21 @@ describe('platform against the fake Leviton server', () => {
       expect(writesTo(1002)).toHaveLength(2)
       expect(zoneTwoOn().value).toBe(true)
       expect(tapLine('Zone Two')).toMatch(/^Zone Two: ON \(HomeKit \| \d+ms, 2 attempts, ws confirmed\)$/)
+      // The stopped request is counted once it settles, as one request that did not fail.
+      await waitFor(() => settledWrites() === 1, 'the stopped request to settle')
+      expect(apiCounts(platform).errors).toBe(before.errors)
     })
 
     it.each([
       ['off', { power: 'OFF' as const }],
       ['on at another level', { power: 'ON' as const, brightness: 80 }],
     ])('succeeds on the echoes of a tap with a level, to a light that was %s', async (_name, before) => {
-      await startPlatform()
+      const platform = await startPlatform()
       fake.setDeviceState(1001, before)
       loseAnswers(1001, true)
       const light = serviceOf(homebridge.accessories, 'Zone One', 'Lightbulb')
+      const settledWrites = countSettledWrites(platform)
+      const counts = apiCounts(platform)
       const started = Date.now()
 
       await expect(Promise.all([
@@ -1042,6 +1071,8 @@ describe('platform against the fake Leviton server', () => {
       expect(Date.now() - started).toBeLessThan(2500)
       expect(writesTo(1001)).toHaveLength(1)
       expect(tapLine('Zone One')).toMatch(/^Zone One: ON 30% \(HomeKit \| \d+ms\)$/)
+      await waitFor(() => settledWrites() === 1, 'the stopped request to settle')
+      expect(apiCounts(platform).errors).toBe(counts.errors)
     })
 
     it('still fails when the only update is the switch\'s own report', async () => {
