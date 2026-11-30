@@ -5,6 +5,13 @@ All notable changes to homebridge-myleviton will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.4.5](https://github.com/tbaur/homebridge-myleviton/compare/v4.4.4...v4.4.5) (2026-11-30)
+
+
+### Bug Fixes
+
+* stop counting taps confirmed by the WebSocket as API errors ([#171](https://github.com/tbaur/homebridge-myleviton/issues/171)) ([6b56e99](https://github.com/tbaur/homebridge-myleviton/commit/6b56e99c7a169474913912fd91d2d1400400336e))
+
 ## [4.4.4](https://github.com/tbaur/homebridge-myleviton/compare/v4.4.3...v4.4.4) (2026-11-30)
 
 
