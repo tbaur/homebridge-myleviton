@@ -405,7 +405,7 @@ describe('LevitonApiClient', () => {
           mockErrorResponse(502, 'Bad Gateway')
           await expect(loggedClient.getDevices('res1', 'token123')).rejects.toThrow(ApiResponseError)
         }
-        expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('the plugin keeps sending requests'))
+        expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('Leviton requests failing (Circuit Breaker'))
 
         now += 30_000
         for (let i = 0; i < 3; i++) {
@@ -413,7 +413,7 @@ describe('LevitonApiClient', () => {
           await loggedClient.getDevices('res1', 'token123')
         }
         expect(loggedClient.getStatus().circuitBreaker.state).toBe('CLOSED')
-        expect(logger.info).toHaveBeenCalledWith(expect.stringContaining('Leviton requests work again'))
+        expect(logger.info).toHaveBeenCalledWith(expect.stringContaining('Leviton requests successful (Circuit Breaker'))
       } finally {
         nowSpy.mockRestore()
       }
@@ -554,12 +554,14 @@ describe('LevitonApiClient', () => {
         }
         mockJsonResponse({ power: 'ON' })
 
-        const pending = retryClient.setPower('dev1', 'token123', true, { attemptTimeoutMs: 2500, maxAttempts: 5 })
+        const onAttempt = jest.fn()
+        const pending = retryClient.setPower('dev1', 'token123', true, { attemptTimeoutMs: 2500, maxAttempts: 5, onAttempt })
         const settled = expect(pending).resolves.toEqual({ power: 'ON' })
         await jest.advanceTimersByTimeAsync(5000)
         await settled
 
         expect(mockFetch).toHaveBeenCalledTimes(5)
+        expect(onAttempt).toHaveBeenCalledTimes(5)
       } finally {
         jest.useRealTimers()
       }

@@ -606,7 +606,7 @@ describe('platform against the fake Leviton server', () => {
       await waitFor(() => fake.subscriptions.size === 1, 'subscription after restart')
 
       await resync()
-      await waitFor(() => logged('info', 'Stopped polling "Zone Two"'), 'polling of Zone Two to stop')
+      await waitFor(() => logged('info', 'Stopped polling Zone Two'), 'polling of Zone Two to stop')
       const readsAfterStop = readsOf(1002)
 
       await resync()
@@ -637,7 +637,7 @@ describe('platform against the fake Leviton server', () => {
       await resync()
 
       await waitFor(() => readsOf(1002) > readsBefore + 2, 'Zone Two to be read again')
-      expect(logged('info', 'Stopped polling "Zone Two"')).toBe(false)
+      expect(logged('info', 'Stopped polling Zone Two')).toBe(false)
     })
 
     it('removes all three when exactly three accessories are due', async () => {
@@ -668,7 +668,7 @@ describe('platform against the fake Leviton server', () => {
       await restart()
 
       expect(names()).toEqual(['Zone One'])
-      expect(logged('info', 'Removing "Zone Two"')).toBe(true)
+      expect(logged('info', 'Removing Zone Two')).toBe(true)
     })
 
     it('forgets the missing mark when the device comes back', async () => {
@@ -702,7 +702,7 @@ describe('platform against the fake Leviton server', () => {
       await restart()
 
       expect(names()).toHaveLength(5)
-      expect(logged('warn', 'none were removed')).toBe(true)
+      expect(logged('warn', 'too many to remove at once')).toBe(true)
     })
 
     it('keeps accessories, unmarked, when one residence answers with an empty list', async () => {
@@ -731,13 +731,13 @@ describe('platform against the fake Leviton server', () => {
       await startPlatform()
       fake.devices.delete(1002)
       await restart({ ...CONFIG, removeMissingDevices: false })
-      expect(logged('info', 'removeMissingDevices is off')).toBe(true)
+      expect(logged('info', "'removeMissingDevices' is off")).toBe(true)
       accessoryNamed('Zone Two').context.missingSince = Date.now() - DAY_AND_AN_HOUR_MS
 
       await restart({ ...CONFIG, removeMissingDevices: false })
 
       expect(names()).toEqual(['Zone One', 'Zone Two'])
-      expect(logged('warn', 'removeMissingDevices')).toBe(true)
+      expect(logged('warn', 'for over 24 hours: Zone Two. Remove manually.')).toBe(true)
     })
 
     it('skips a residence shared through a permission with no account, as before', async () => {
@@ -899,7 +899,7 @@ describe('platform against the fake Leviton server', () => {
       expect(Date.now() - started).toBeLessThan(2000)
       expect(fake.requests.some(request => request.route === 'setDevice')).toBe(false)
       expect(logged('warn', 'failed after')).toBe(true)
-      expect(logged('warn', 'Could not sign in to My Leviton; the plugin tries again')).toBe(true)
+      expect(logged('warn', 'Could not sign in to My Leviton. Trying again')).toBe(true)
     })
 
     it('fails at once when Leviton rejects the password at startup', async () => {
@@ -1003,18 +1003,25 @@ describe('platform against the fake Leviton server', () => {
       fake.failNext('setDevice', { status: 504, delayMs: 9000, path }, 4)
     }
 
-    it('succeeds on Leviton\'s echo of the change', async () => {
+    /** The one log line about a HomeKit tap on the device. */
+    function tapLine(name: string): string | undefined {
+      return homebridge.lines.find(line => line.level === 'info' && line.message.startsWith(`${name}: `) && line.message.includes('(HomeKit |'))?.message
+    }
+
+    it('succeeds on Leviton\'s echo of the change, and says so when the request had to be sent again', async () => {
       await startPlatform()
       fake.setDeviceState(1002, { power: 'OFF' })
+      // The first attempt gets a quick 502; Leviton applies the second, but its answer is lost.
+      fake.failNext('setDevice', { status: 502, path: '/api/IotSwitches/1002' })
       loseAnswers(1002, true)
       const started = Date.now()
 
       await expect(homekitWrite(zoneTwoOn(), true)).resolves.toBeUndefined()
 
       expect(Date.now() - started).toBeLessThan(2500)
-      expect(writesTo(1002)).toHaveLength(1)
+      expect(writesTo(1002)).toHaveLength(2)
       expect(zoneTwoOn().value).toBe(true)
-      expect(logged('info', 'Zone Two: ON (HomeKit | Confirmed by Leviton')).toBe(true)
+      expect(tapLine('Zone Two')).toMatch(/^Zone Two: ON \(HomeKit \| \d+ms, 2 attempts, ws confirmed\)$/)
     })
 
     it.each([
@@ -1034,7 +1041,7 @@ describe('platform against the fake Leviton server', () => {
 
       expect(Date.now() - started).toBeLessThan(2500)
       expect(writesTo(1001)).toHaveLength(1)
-      expect(logged('info', 'Zone One: ON 30% (HomeKit | Confirmed by Leviton')).toBe(true)
+      expect(tapLine('Zone One')).toMatch(/^Zone One: ON 30% \(HomeKit \| \d+ms\)$/)
     })
 
     it('still fails when the only update is the switch\'s own report', async () => {
@@ -1072,6 +1079,8 @@ describe('platform against the fake Leviton server', () => {
       expect(writesTo(1002)).toHaveLength(2)
       expect(fake.devices.get(1002)?.power).toBe('ON')
       expect(zoneTwoOn().value).toBe(true)
+      expect(logged('info', 'Zone Two: ON (HomeKit | ')).toBe(true)
+      expect(homebridge.lines.some(line => /^Zone Two: ON \(HomeKit \| \d+ms, 2 attempts\)$/.test(line.message))).toBe(true)
     })
 
     it('keeps the newer value when the replaced write was waiting to retry', async () => {

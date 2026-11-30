@@ -269,13 +269,13 @@ export class LevitonApiClient {
   private logCircuitTransition(from: CircuitState, to: CircuitState): void {
     if (to === CircuitState.OPEN) {
       this.config.logger?.warn?.(
-        `Leviton requests are failing (circuit breaker ${from} -> ${to}); the plugin keeps sending requests`,
+        `Leviton requests failing (Circuit Breaker ${from} -> ${to})`,
       )
       this.config.onCircuitOpen?.()
     } else if (to === CircuitState.CLOSED) {
-      this.config.logger?.info?.(`Leviton requests work again (circuit breaker ${from} -> ${to})`)
+      this.config.logger?.info?.(`Leviton requests successful (Circuit Breaker ${from} -> ${to})`)
     } else {
-      this.config.logger?.debug?.(`Circuit breaker ${from} -> ${to}`)
+      this.config.logger?.debug?.(`Circuit Breaker ${from} -> ${to}`)
     }
   }
 
@@ -367,6 +367,7 @@ export class LevitonApiClient {
       attemptTimeoutMs = this.config.timeout,
       retryBaseDelayMs = 500,
       maxAttempts = this.config.maxRetryAttempts,
+      onAttempt,
     } = requestOptions
 
     const method = options.method || 'GET'
@@ -406,6 +407,7 @@ export class LevitonApiClient {
             throw lastAttempt.error
           }
           try {
+            onAttempt?.()
             return await this.fetchAndParse<T>(url, options, debugLog, attemptTimeoutMs, signal)
           } catch (error) {
             lastAttempt = { error }
@@ -723,6 +725,7 @@ export class LevitonApiClient {
           attemptTimeoutMs: options.attemptTimeoutMs,
           retryBaseDelayMs: WRITE_RETRY_BASE_DELAY_MS,
           maxAttempts: options.maxAttempts,
+          onAttempt: options.onAttempt,
           // A HomeKit tap is rare and the person is waiting for it. During a
           // load balancer burst about half of requests still succeed, so a
           // breaker opened by failing polls must not refuse taps outright, and

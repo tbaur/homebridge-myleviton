@@ -204,31 +204,32 @@ Homebridge shows cached accessories in Home before the plugin has signed in. Eac
 Each state change is logged with where it came from:
 
 ```text
-Zone One: ON (HomeKit | Round trip: 520ms)
+Zone One: ON (HomeKit | 520ms)
+Zone One: ON 30% (HomeKit | 2614ms, 2 attempts, ws confirmed)
 Zone One: OFF (At switch | Delivery: 43ms)
 Zone One: ON 30% (Switch applied command | Delivery: 48ms)
-Zone One: ON (Leviton | Delivery: 42ms)
+Zone One: ON (Leviton app | Delivery: 42ms)
 Zone One: ON (Other API client | Delivery: 45ms)
-Zone One: OFF (Plugin poll | Round trip: 310ms)
+Zone One: OFF (Plugin poll)
 ```
 
 A change to both power and brightness (or fan speed) is logged as one line.
 
 | Label | Meaning |
 |-------|---------|
-| `HomeKit` | A write sent by this plugin. When one HomeKit action sets both power and brightness (or fan speed), the plugin sends them to Leviton in one request. A newer write for the same device cancels an older one that is still in flight or waiting to retry, so a late retry cannot undo it. HomeKit then gets the newer write's result for both. A failed write logs `Zone One: ON (HomeKit) failed after …`. |
+| `HomeKit` | A write sent by this plugin. When one HomeKit action sets both power and brightness (or fan speed), the plugin sends them to Leviton in one request. A newer write for the same device cancels an older one that is still in flight or waiting to retry, so a late retry cannot undo it. HomeKit then gets the newer write's result for both. `2 attempts` means the request had to be sent again. `ws confirmed` means no answer came, and Leviton's WebSocket update confirmed the write instead. A failed write logs `Zone One: ON (HomeKit) failed after …`. |
 | `At switch` | The switch reported a change of its own, such as a paddle press. Changes from a Leviton schedule can also show this label. |
 | `Switch applied command` | The switch reported that it applied a command from the cloud, and no cloud command for it arrived in the 3 seconds before. Seen right after a paddle press, it means the switch applied an older command late. |
 | `Switch timer` | The switch's auto-off timer turned it off. |
 | `Switch schedule` | A schedule stored on the switch changed it. |
-| `Leviton` | A command sent through Leviton's cloud, such as the My Leviton app, the web app, or a scene. |
+| `Leviton app` | A command sent through Leviton's cloud, such as the My Leviton app, the web app, or a scene. |
 | `Other API client` | A command written by another program that uses the Leviton API, not this plugin. |
-| `Leviton or switch` | The message did not show whether the cloud or the switch sent it. |
+| `Leviton app or switch` | The message did not show whether the cloud or the switch sent it. |
 | `Plugin poll` | A change found by the regular status read rather than a WebSocket update. |
 
 The plugin tells the cloud's messages from the switch's by their fields. A cloud command has zeroed daylight-saving fields, plus a `client_id` when an API client sent it. A switch report has the residence's daylight-saving dates, and usually its signal strength (`rssi`) and a change reason (`chgReason`). When the switch confirms a cloud command within 3 seconds and agrees with it, the confirmation gets the command's label. With `loglevel: debug`, each `Device update:` line shows the `sender` and `changeReason` the plugin read.
 
-`Round trip` is the time from sending the request to Leviton's reply. `Delivery` is the time from Leviton's `lastUpdated` on the change to the moment the plugin received it. The plugin leaves `Delivery` out when that time is missing, negative, or over 60 seconds. Echoes of a HomeKit write within 5 seconds are not logged again.
+The time after `HomeKit` runs from the start of the write to Leviton's answer, or to the WebSocket update that confirmed it, whichever came first. `Delivery` is the time from Leviton's `lastUpdated` on the change to the moment the plugin received it. The plugin leaves `Delivery` out when that time is missing, negative, or over 60 seconds. Echoes of a HomeKit write within 5 seconds are not logged again.
 
 ### Last Known State
 
@@ -439,7 +440,7 @@ While Leviton rejects the email and password, sign-in is tried again after 1 min
 | **Rate Limiting** | 300 writes/minute to prevent API throttling |
 | **Response Caching** | 2-second TTL reduces redundant API calls |
 | **Request Deduplication** | Identical concurrent requests share one API call |
-| **Circuit Breaker** | Tracks when Leviton requests start failing and logs it (`Leviton requests are failing`) and when they work again. It never stops a request: polls, discovery and HomeKit writes keep going |
+| **Circuit Breaker** | Tracks when Leviton requests start failing and logs it (`Leviton requests failing`) and when they work again. It never stops a request: polls, discovery and HomeKit writes keep going |
 | **Account Isolation** | Each client owns its circuit breaker, rate limiter, and cache |
 | **Auto-Reconnect** | WebSocket reconnects with exponential backoff |
 | **Token Refresh** | Proactive token refresh before expiration |

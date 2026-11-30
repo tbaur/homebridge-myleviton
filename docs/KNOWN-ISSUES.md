@@ -98,9 +98,9 @@ These are also common on Leviton's endpoint and handled the same way (reconnect 
 | Connection dropped | `WebSocket closed: 1006 (connection dropped)` | The server or a proxy ended the connection without a close frame; reconnect scheduled |
 | Silent connection | `WebSocket silent for 61s; reconnecting` | Nothing arrived for two 30s ping cycles; the plugin closes the socket and reconnects |
 | Connection timeout | `WebSocket connection timeout` | No response within `connectionTimeout` (default 10s); reconnect scheduled |
-| Never ready | `WebSocket opened but was not ready in time; reconnecting` | The socket opened but Leviton did not finish sign-in within `connectionTimeout`; reconnect scheduled |
-| Auth close | `WebSocket auth failed: 1008 ...; retrying in 60s` | Leviton refused the token on the socket. The plugin retries every 60s and reconnects right away after the next token refresh. Only the first one in a row is a warning |
-| Token not accepted | `WebSocket opened but was not ready in time` twice, then `WebSocket did not accept the token; signing in again` | Leviton goes silent on a token it no longer accepts instead of closing. After 2, 4, 8… such connections in a row the plugin signs in again, unless it signed in within the last 5 minutes |
+| Never ready | `WebSocket not ready in time: reconnecting` | The socket opened but Leviton did not finish sign-in within `connectionTimeout`; reconnect scheduled |
+| Auth close | `WebSocket auth failed: 1008 .... Trying again in 60 seconds.` | Leviton refused the token on the socket. The plugin retries every 60s and reconnects right away after the next token refresh. Only the first one in a row is a warning |
+| Token not accepted | `WebSocket not ready in time` twice, then `WebSocket did not accept the token: signing in again` | Leviton goes silent on a token it no longer accepts instead of closing. After 2, 4, 8… such connections in a row the plugin signs in again, unless it signed in within the last 5 minutes |
 | Token refresh reconnect | `WebSocket authenticated and ready` with no close line before it | Deliberate reconnect after token refresh; not an outage |
 
 Ensure your network allows outbound **HTTPS/WSS** to `my.leviton.com` if disconnects are constant (not occasional).
@@ -118,7 +118,7 @@ This plugin slows down Homebridge. The write handler for the characteristic 'On'
 Often near WebSocket `1006` drops, and followed by a normal result line:
 
 ```
-[myleviton] <name>: OFF (HomeKit | Round trip: 4200ms)
+[myleviton] <name>: OFF (HomeKit | 4200ms)
 ```
 
 ### What it means
@@ -132,7 +132,7 @@ The plugin does not answer HomeKit before Leviton confirms the change. If it did
 1. Finishes every write within **8 seconds**, below HomeKit's 9-second limit, so HomeKit always gets the real result
 2. Gives each attempt **2.5 seconds**. An attempt that gets no answer, a network error or a 5xx is sent again after a short pause (250 ms, then twice as long each time), up to 5 attempts as long as they fit in the 8 seconds. During a load balancer burst about half of requests fail, so a second or third attempt usually gets through. A slow attempt that Leviton applies after all means the switch gets the same command twice; that only matters if someone changes the switch in those same few seconds, as in [A light turns back on](#a-light-turns-back-on-after-you-turn-it-off-at-the-switch).
 3. Never holds a write back because other requests failed: during a load balancer burst about half of requests still succeed
-4. Counts a write as done as soon as Leviton's echo of the command on the WebSocket shows the requested state, even when the answer to the request itself is late; the log then says `<name>: ON 30% (HomeKit | Confirmed by Leviton after ...)`. Leviton can echo a change with a level as two updates, and the write is done once both have come. The switch's own reports never count, because they can come many seconds later and describe an earlier command. A status read never counts either, because Leviton's REST answers can lag the switch by seconds. A write that starts within 11 seconds of another write to the same light waits for Leviton's answer, because the echo it sees may be the earlier write's.
+4. Counts a write as done as soon as Leviton's echo of the command on the WebSocket shows the requested state, even when the answer to the request itself is late. When a request had to be sent again, the log then says `<name>: ON 30% (HomeKit | 2614ms, 2 attempts, ws confirmed)`. Leviton can echo a change with a level as two updates, and the write is done once both have come. The switch's own reports never count, because they can come many seconds later and describe an earlier command. A status read never counts either, because Leviton's REST answers can lag the switch by seconds. A write that starts within 11 seconds of another write to the same light waits for Leviton's answer, because the echo it sees may be the earlier write's.
 5. If Leviton has not confirmed the change within 8 seconds, cancels the request and reports a failure; Home keeps showing the last confirmed state, and the log shows `<name>: ON (HomeKit) failed after ...`
 6. Re-reads that device **3 seconds** after a failed write, because Leviton sometimes applies a change after the request failed
 7. During startup, waits for the sign-in to My Leviton before sending a write, within the same 8 seconds; if the sign-in does not finish, the write fails with `not signed in to My Leviton yet`
@@ -140,7 +140,7 @@ The plugin does not answer HomeKit before Leviton confirms the change. If it did
 ### When to ignore it
 
 - Occasional warnings that line up with WebSocket drops or other signs of Leviton slowness
-- The `Round trip:` line or the next state update shows the device in the state you asked for
+- The `(HomeKit | ...)` line or the next state update shows the device in the state you asked for
 
 ### When to follow up
 
