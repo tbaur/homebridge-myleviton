@@ -48,13 +48,14 @@ export function tally(keys) {
 }
 
 /**
- * A value made safe for one Markdown table cell.
+ * A value made safe for one Markdown table cell: on one line, cut to `max` characters, with
+ * backslashes and pipes escaped. It is cut before escaping, so a cut cannot split an escape.
  * @param {unknown} value
  * @param {number} [max]
  * @returns {string}
  */
 export function cell(value, max = 200) {
-  return display(value).replace(/\|/g, '\\|').replace(/\s+/g, ' ').trim().slice(0, max)
+  return display(value).replace(/\s+/g, ' ').trim().slice(0, max).replace(/\\/g, '\\\\').replace(/\|/g, '\\|')
 }
 
 /**

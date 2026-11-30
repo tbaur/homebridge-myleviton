@@ -288,25 +288,37 @@ describe('WebSocket probe', () => {
   }, RUN_TIMEOUT_MS)
 })
 
-describe('redaction', () => {
-  /** Runs `code` as an ES module next to the probes' redact.mjs and returns what it prints. */
-  function runModule(code: string): Promise<string> {
-    return new Promise((resolve, reject) => {
-      const child = spawn(process.execPath, ['--input-type=module', '-e', code], { cwd: path.join(PROBES, 'lib'), stdio: ['ignore', 'pipe', 'pipe'] })
-      let stdout = ''
-      let stderr = ''
-      child.stdout.setEncoding('utf8')
-      child.stderr.setEncoding('utf8')
-      child.stdout.on('data', (chunk: string) => {
-        stdout += chunk
-      })
-      child.stderr.on('data', (chunk: string) => {
-        stderr += chunk
-      })
-      child.on('error', reject)
-      child.on('exit', code => (code === 0 ? resolve(stdout) : reject(new Error(stderr))))
+/** Runs `code` as an ES module in probes/lib and returns what it prints. */
+function runModule(code: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', code], { cwd: path.join(PROBES, 'lib'), stdio: ['ignore', 'pipe', 'pipe'] })
+    let stdout = ''
+    let stderr = ''
+    child.stdout.setEncoding('utf8')
+    child.stderr.setEncoding('utf8')
+    child.stdout.on('data', (chunk: string) => {
+      stdout += chunk
     })
-  }
+    child.stderr.on('data', (chunk: string) => {
+      stderr += chunk
+    })
+    child.on('error', reject)
+    child.on('exit', code => (code === 0 ? resolve(stdout) : reject(new Error(stderr))))
+  })
+}
+
+describe('report tables', () => {
+  it('escapes backslashes and pipes, so a value cannot break out of its cell', async () => {
+    const printed = await runModule(`
+      import { cell } from './report.mjs'
+      console.log(JSON.stringify([cell('a\\\\|b'), cell('a|b'), cell('ends\\\\'), cell('x'.repeat(10) + '\\\\', 11)]))
+    `)
+    expect(JSON.parse(printed)).toEqual(['a\\\\\\|b', 'a\\|b', 'ends\\\\', 'xxxxxxxxxx\\\\'])
+  }, RUN_TIMEOUT_MS)
+})
+
+describe('redaction', () => {
+
 
   it('replaces secrets, aliases ids and keeps values only for allowlisted fields', async () => {
     const printed = await runModule(`
