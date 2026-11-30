@@ -161,6 +161,12 @@ const WRITE_MAX_ATTEMPTS = 5;
 // After a failed write, re-read the device once, because Leviton may still have
 // applied it. Longer than the client's 2s status cache.
 const WRITE_FAILURE_RECHECK_MS = 3_000;
+// Leviton's load balancer can hold a request for about 10 s before it gives up
+// on it, so an earlier write's request can still be applied, and echoed, that
+// long after the plugin stopped waiting for it. A write that starts this soon
+// after another write to the same device is not ended by an echo, since the
+// echo may be the earlier write's. It waits for Leviton's answer instead.
+const EARLIER_WRITE_ECHO_MS = 11_000;
 // HomeKit sends On and Brightness for one action as two writes in the same
 // tick. Sent as two requests, they reach the switch as two commands, and the
 // switch can apply the second one after a later paddle press and turn the
@@ -249,8 +255,9 @@ function removeLegacyStateFile(api, log) {
     }
 }
 /**
- * True when a device report shows everything a write asked for. A level sent
- * without power turns the light on, so only a report that says ON confirms it.
+ * True when what Leviton reported shows everything a write asked for. A level
+ * sent without power turns the light on, so only a report that says ON
+ * confirms it.
  */
 function reportShowsWrite(report, target) {
     if (target.power !== undefined && report.power !== target.power) {
@@ -350,6 +357,9 @@ class LevitonDecoraSmartPlatform {
     activeWriteAbort = new Map();
     // The latest started write per device id, until it finishes
     runningWrites = new Map();
+    // When a write per device last started or finished, so a write soon after
+    // another one is not ended by the earlier write's echo.
+    lastWriteActivity = new Map();
     // What the in-flight write per device sends, so a newer write can carry it on.
     activeWriteStates = new Map();
     // What a failed write asked for, per device, until the re-read after it.
@@ -1875,16 +1885,31 @@ class LevitonDecoraSmartPlatform {
         };
         const isCurrent = () => this.writeGeneration.get(String(device.id)) === generation;
         const startTime = Date.now();
-        // Leviton may apply a change and report it on the WebSocket while its
-        // answer to the request is lost or late. An update that shows the
-        // requested state, and that arrives after the request was first sent,
-        // ends the write as done. Nothing counts before anything was sent, and a
-        // status read never counts: it can lag the switch by seconds.
+        // Leviton may apply a change and echo it on the WebSocket while its answer
+        // to the request is lost or late. It echoes a command from an API client,
+        // marked with the client's client_id, as one or two updates that each
+        // show part of the command. Once the echoes that arrived
+        // after the request was first sent show everything it asked for, the
+        // write ends as done. The switch's own reports do not count: they can come
+        // many seconds later and describe an earlier command. A status read never
+        // counts either: it can lag the switch by seconds.
+        const lastWriteAt = this.lastWriteActivity.get(key);
+        const mayEchoEarlierWrite = lastWriteAt !== undefined && startTime - lastWriteAt < EARLIER_WRITE_ECHO_MS;
+        this.lastWriteActivity.set(key, startTime);
         let sentAt;
         let confirmedByReport = false;
+        const echoed = {};
         const confirmed = new Promise(resolve => {
             running.confirmIfShown = (report, reportedAt) => {
-                if (sentAt !== undefined && reportedAt >= sentAt && reportShowsWrite(report, state)) {
+                if (mayEchoEarlierWrite || sentAt === undefined || reportedAt < sentAt) {
+                    return;
+                }
+                if (report.sender !== 'cloud' || report.hasClientId !== true) {
+                    return;
+                }
+                echoed.power = report.power ?? echoed.power;
+                echoed.brightness = report.brightness ?? echoed.brightness;
+                if (reportShowsWrite(echoed, state)) {
                     confirmedByReport = true;
                     resolve();
                 }
@@ -1951,6 +1976,7 @@ class LevitonDecoraSmartPlatform {
         }
         finally {
             running.confirmIfShown = undefined;
+            this.lastWriteActivity.set(key, Date.now());
             if (writeController && this.activeWriteAbort.get(key) === writeController) {
                 this.activeWriteAbort.delete(key);
                 this.activeWriteStates.delete(key);

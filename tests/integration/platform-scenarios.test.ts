@@ -984,7 +984,7 @@ describe('platform against the fake Leviton server', () => {
     })
   })
 
-  describe('a tap that Leviton confirms by its own report', () => {
+  describe('a tap that Leviton echoes while its answer is lost', () => {
     function zoneTwoOn() {
       return serviceOf(homebridge.accessories, 'Zone Two', 'Switch').getCharacteristic(fakeHap.Characteristic.On)
     }
@@ -993,42 +993,62 @@ describe('platform against the fake Leviton server', () => {
       return fake.requests.filter(request => request.route === 'setDevice' && request.path.endsWith(`/${deviceId}`))
     }
 
-    /** Every attempt to change Zone Two gets no answer before HomeKit's limit. */
-    function hangZoneTwoWrites(): void {
-      fake.failNext('setDevice', { status: 504, delayMs: 9000, path: '/api/IotSwitches/1002' }, 5)
+    /**
+     * Every attempt to change the device gets no answer before HomeKit's limit. With `applied`,
+     * Leviton still applies the first attempt and echoes it on the WebSocket.
+     */
+    function loseAnswers(deviceId: number, applied: boolean): void {
+      const path = `/api/IotSwitches/${deviceId}`
+      fake.failNext('setDevice', { status: 504, delayMs: 9000, path, applied })
+      fake.failNext('setDevice', { status: 504, delayMs: 9000, path }, 4)
     }
 
-    it('succeeds when a WebSocket update shows the change while the request gets no answer', async () => {
+    it('succeeds on Leviton\'s echo of the change', async () => {
       await startPlatform()
       fake.setDeviceState(1002, { power: 'OFF' })
-      hangZoneTwoWrites()
+      loseAnswers(1002, true)
       const started = Date.now()
 
-      const tap = homekitWrite(zoneTwoOn(), true)
-      await waitFor(() => writesTo(1002).length === 1, 'the tap to reach Leviton')
-      // Leviton applied it and says so on the WebSocket, but its answer to the request hangs.
-      fake.setDeviceState(1002, { power: 'ON' })
-      fake.push(1002, { power: 'ON', rssi: -60, chgReason: 1 })
+      await expect(homekitWrite(zoneTwoOn(), true)).resolves.toBeUndefined()
 
-      await expect(tap).resolves.toBeUndefined()
       expect(Date.now() - started).toBeLessThan(2500)
       expect(writesTo(1002)).toHaveLength(1)
       expect(zoneTwoOn().value).toBe(true)
       expect(logged('info', 'Zone Two: ON (HomeKit | Confirmed by Leviton')).toBe(true)
     })
 
-    it('still fails when the reports show a different state', async () => {
+    it.each([
+      ['off', { power: 'OFF' as const }],
+      ['on at another level', { power: 'ON' as const, brightness: 80 }],
+    ])('succeeds on the echoes of a tap with a level, to a light that was %s', async (_name, before) => {
+      await startPlatform()
+      fake.setDeviceState(1001, before)
+      loseAnswers(1001, true)
+      const light = serviceOf(homebridge.accessories, 'Zone One', 'Lightbulb')
+      const started = Date.now()
+
+      await expect(Promise.all([
+        homekitWrite(light.getCharacteristic(fakeHap.Characteristic.On), true),
+        homekitWrite(light.getCharacteristic(fakeHap.Characteristic.Brightness), 30),
+      ])).resolves.toEqual([undefined, undefined])
+
+      expect(Date.now() - started).toBeLessThan(2500)
+      expect(writesTo(1001)).toHaveLength(1)
+      expect(logged('info', 'Zone One: ON 30% (HomeKit | Confirmed by Leviton')).toBe(true)
+    })
+
+    it('still fails when the only update is the switch\'s own report', async () => {
       await startPlatform()
       fake.setDeviceState(1002, { power: 'OFF' })
-      hangZoneTwoWrites()
+      loseAnswers(1002, false)
 
       const tap = homekitWrite(zoneTwoOn(), true)
       await waitFor(() => writesTo(1002).length === 1, 'the tap to reach Leviton')
-      fake.push(1002, { power: 'OFF', rssi: -60, chgReason: 1 })
+      // A report from the switch can describe an earlier command, so it does not end the tap.
+      fake.push(1002, { power: 'ON', rssi: -60, chgReason: 3 })
 
       await expect(tap).rejects.toBe(HAP_STATUS.SERVICE_COMMUNICATION_FAILURE)
     })
-
   })
 
   describe('a HomeKit write that a newer one replaces', () => {
