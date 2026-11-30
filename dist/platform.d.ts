@@ -60,6 +60,7 @@ export declare class LevitonDecoraSmartPlatform {
     private writeGeneration;
     private activeWriteAbort;
     private runningWrites;
+    private readonly lastWriteActivity;
     private readonly activeWriteStates;
     private readonly failedWriteTargets;
     private readonly trustExpiryReads;

@@ -14,6 +14,7 @@
  * - for a bad token the socket goes silent: no close and no ready
  * - load balancer failures are HTML with `server: awselb/2.0`
  * - without a token, `GET /api/` answers the app's 404 JSON and `GET /` a redirect, which the probes use as a health check
+ * - a device write is echoed on the socket in the shapes Leviton uses (see {@link commandEchoes})
  *
  * Tests script failures with {@link FakeLeviton.failNext}, {@link FakeLeviton.rejectUpgrades}
  * and {@link FakeLeviton.dropSockets}. All data is placeholder data.
@@ -84,6 +85,8 @@ export interface FakeFault {
   path?: string
   /** Answer normally once `delayMs` has passed, instead of with an error. */
   passThrough?: boolean
+  /** For a device write: Leviton applies it and echoes it on the socket, but the answer is this fault. */
+  applied?: boolean
 }
 
 export interface FakeRequest {
@@ -98,6 +101,32 @@ const STATUS_TEXT: Record<number, string> = {
   502: 'Bad Gateway',
   503: 'Service Temporarily Unavailable',
   504: 'Gateway Time-out',
+}
+
+/** The client_id that Leviton adds to the echo of a command from an API client. */
+const FAKE_CLIENT_ID = 'test-client'
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/**
+ * The socket updates Leviton sends when it takes a device write, as recorded from the real
+ * service. Each is marked with the API client's client_id and shows part of the command:
+ * - power alone: one update with the power
+ * - level alone: one update with the level
+ * - ON with a level, to a light that was off: one update with both, and one with the power
+ * - ON with a level, to a light that was on: one update with the level, and one with the power
+ */
+export function commandEchoes(write: { power?: 'ON' | 'OFF'; brightness?: number }, wasOn: boolean): Array<Record<string, unknown>> {
+  const { power, brightness } = write
+  if (brightness === undefined) {
+    return power === undefined ? [] : [{ power }]
+  }
+  if (power === undefined) {
+    return [{ brightness }]
+  }
+  return wasOn ? [{ brightness }, { power }] : [{ power, brightness }, { power }]
 }
 
 /** The HTML page the load balancer sends with a 5xx. */
@@ -192,7 +221,7 @@ export class FakeLeviton {
   readonly requests: FakeRequest[] = []
   /** Socket upgrade attempts, including rejected ones. */
   upgradeAttempts = 0
-  /** When true, a HomeKit write is followed by the switch's own report to subscribed sockets. */
+  /** When true, a device write is echoed to subscribed sockets the way Leviton does it (see {@link commandEchoes}). */
   echoWrites = true
   /** The account password Leviton accepts. Change it to simulate a password change. */
   password = FAKE_PASSWORD
@@ -376,6 +405,12 @@ export class FakeLeviton {
         })
         return
       }
+      if (fault?.applied && route === 'setDevice') {
+        const device = this.devices.get(Number(url.pathname.split('/').pop()))
+        if (device) {
+          this.applyWrite(device, body)
+        }
+      }
       if (fault) {
         this.later(fault.delayMs ?? 0, () => this.sendFault(res, fault))
         return
@@ -533,27 +568,40 @@ export class FakeLeviton {
           this.sendNotFound(res, lastSegment)
           return
         }
-        const change = (body ?? {}) as { power?: unknown; brightness?: unknown }
-        if (change.power === 'ON' || change.power === 'OFF') {
-          device.power = change.power
-        }
-        if (typeof change.brightness === 'number') {
-          device.brightness = change.brightness
-        }
-        device.lastUpdated = new Date().toISOString()
+        this.applyWrite(device, body)
         this.sendJson(res, 200, device)
-        if (this.echoWrites) {
-          const report: Record<string, unknown> = { power: device.power, chgReason: 3, rssi: -50 }
-          if (typeof change.brightness === 'number') {
-            report.brightness = device.brightness
-          }
-          this.later(20, () => this.push(device.id, report))
-        }
         return
       }
       default:
         this.sendJson(res, 404, { error: { statusCode: 404, name: 'Error', message: `There is no method to handle ${method} ${pathname}` } })
     }
+  }
+
+  /**
+   * Applies a device write and, with {@link echoWrites}, echoes it the way Leviton does: the
+   * command's echoes shortly after, then the switch's own report about a second later.
+   */
+  private applyWrite(device: FakeDevice, body: unknown): void {
+    const change = isRecord(body) ? body : {}
+    const wasOn = device.power === 'ON'
+    const write: { power?: 'ON' | 'OFF'; brightness?: number } = {}
+    if (change.power === 'ON' || change.power === 'OFF') {
+      write.power = change.power
+      device.power = change.power
+    }
+    if (typeof change.brightness === 'number') {
+      write.brightness = change.brightness
+      device.brightness = change.brightness
+    }
+    device.lastUpdated = new Date().toISOString()
+    if (!this.echoWrites) {
+      return
+    }
+    for (const echo of commandEchoes(write, wasOn)) {
+      this.later(20, () => this.push(device.id, { ...echo, client_id: FAKE_CLIENT_ID, dstStart: 0 }))
+    }
+    // The switch's report after a command usually carries no state.
+    this.later(1000, () => this.push(device.id, { chgReason: 3, rssi: -50 }))
   }
 
   private sendJson(res: http.ServerResponse, status: number, value: unknown): void {

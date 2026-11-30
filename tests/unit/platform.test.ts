@@ -3100,6 +3100,7 @@ describe('Write budget, failed-write re-read, and reconnect resync', () => {
   const WRITE_BUDGET_MS = 8000
   const WRITE_FAILURE_RECHECK_MS = 3000
   const WRITE_COALESCE_MS = 50
+  const EARLIER_WRITE_ECHO_MS = 11_000
   const device = { id: 'dev-1', name: 'Test Light', model: 'DW15S', serial: 'SERIAL-0001' }
 
   type PowerSetter = (value: boolean, callback: (err?: Error) => void) => Promise<void>
@@ -3161,19 +3162,120 @@ describe('Write budget, failed-write re-read, and reconnect resync', () => {
       })
     })
 
-    it('ends the tap as done on a matching update, and cancels the request', async () => {
+    /** Leviton's echo of a command from an API client, as the WebSocket client parses it. */
+    const echo = (fields: Record<string, unknown>): Record<string, unknown> =>
+      ({ id: device.id, sender: 'cloud', hasClientId: true, ...fields })
+
+    /** Waits out the tap's time limit, then gives its outcome. */
+    const outcomeOf = async (tap: Promise<unknown>, callback: jest.Mock): Promise<unknown> => {
+      await jest.advanceTimersByTimeAsync(WRITE_BUDGET_MS)
+      await tap
+      return callback.mock.calls[0]?.[0]
+    }
+
+    it('ends the tap as done on Leviton\'s echo of it, and cancels the request', async () => {
       const callback = jest.fn()
       const tap = internals.createPowerSetter(device)(true, callback)
       await jest.advanceTimersByTimeAsync(WRITE_COALESCE_MS)
       expect(mocks.mockClient.setDeviceState).toHaveBeenCalledTimes(1)
 
-      reports().handleWebSocketUpdate({ id: device.id, power: 'ON' })
+      reports().handleWebSocketUpdate(echo({ power: 'ON' }))
       await jest.advanceTimersByTimeAsync(0)
       await tap
 
       expect(callback).toHaveBeenCalledWith()
       expect(sentSignal?.aborted).toBe(true)
       expect(String((sentSignal?.reason as Error | undefined)?.message)).toContain('already reported')
+      expect(loggedLines().some(line => line.startsWith('Test Light: ON (HomeKit | Confirmed by Leviton after'))).toBe(true)
+    })
+
+    it('ends a tap with a level on a light that was off, on the echo that shows both', async () => {
+      const callback = jest.fn()
+      const tap = Promise.all([
+        internals.createPowerSetter(device)(true, callback),
+        internals.createLevelSetter(device)(30, callback),
+      ])
+      await jest.advanceTimersByTimeAsync(WRITE_COALESCE_MS)
+
+      reports().handleWebSocketUpdate(echo({ power: 'ON', brightness: 30 }))
+      await jest.advanceTimersByTimeAsync(0)
+      await tap
+
+      expect(callback.mock.calls).toEqual([[], []])
+      expect(loggedLines().some(line => line.startsWith('Test Light: ON 30% (HomeKit | Confirmed by Leviton after'))).toBe(true)
+    })
+
+    it('ends a tap with a level on a light that was on, once the level and power echoes have both come', async () => {
+      const callback = jest.fn()
+      const tap = Promise.all([
+        internals.createPowerSetter(device)(true, callback),
+        internals.createLevelSetter(device)(30, callback),
+      ])
+      await jest.advanceTimersByTimeAsync(WRITE_COALESCE_MS)
+
+      // Leviton echoes a level change to a light that is on as two updates.
+      reports().handleWebSocketUpdate(echo({ brightness: 30 }))
+      await jest.advanceTimersByTimeAsync(0)
+      expect(callback).not.toHaveBeenCalled()
+      reports().handleWebSocketUpdate(echo({ power: 'ON' }))
+      await jest.advanceTimersByTimeAsync(0)
+      await tap
+
+      expect(callback.mock.calls).toEqual([[], []])
+      expect(sentSignal?.aborted).toBe(true)
+    })
+
+    it('does not end the tap on the switch\'s own report, which can describe an earlier command', async () => {
+      const callback = jest.fn()
+      const tap = internals.createPowerSetter(device)(true, callback)
+      await jest.advanceTimersByTimeAsync(WRITE_COALESCE_MS)
+
+      reports().handleWebSocketUpdate({ id: device.id, power: 'ON', sender: 'switch', changeReason: 3 })
+
+      expect(await outcomeOf(tap, callback)).toBeInstanceOf(Error)
+    })
+
+    it('does not end the tap on an echo that shows a different state', async () => {
+      const callback = jest.fn()
+      const tap = internals.createPowerSetter(device)(true, callback)
+      await jest.advanceTimersByTimeAsync(WRITE_COALESCE_MS)
+
+      reports().handleWebSocketUpdate(echo({ power: 'OFF' }))
+
+      expect(await outcomeOf(tap, callback)).toBeInstanceOf(Error)
+    })
+
+    it('does not end a tap on an echo when another write to the light came just before it', async () => {
+      // The first tap gets its answer; its echo is still on the way.
+      mocks.mockClient.setDeviceState.mockResolvedValueOnce({ power: 'ON', brightness: 50 })
+      await settle(internals.createPowerSetter(device)(true, jest.fn()))
+      // The second tap gets no answer before the third one replaces it.
+      const second = internals.createPowerSetter(device)(false, jest.fn())
+      await jest.advanceTimersByTimeAsync(WRITE_COALESCE_MS)
+
+      const callback = jest.fn()
+      const tap = internals.createPowerSetter(device)(true, callback)
+      await jest.advanceTimersByTimeAsync(WRITE_COALESCE_MS)
+      expect(mocks.mockClient.setDeviceState).toHaveBeenCalledTimes(3)
+      // This echo may be the first tap's, so the third tap waits for its own answer.
+      reports().handleWebSocketUpdate(echo({ power: 'ON' }))
+
+      expect(await outcomeOf(Promise.all([tap, second]), callback)).toBeInstanceOf(Error)
+    })
+
+    it('ends a tap on its echo again once the earlier write is long enough ago', async () => {
+      mocks.mockClient.setDeviceState.mockResolvedValueOnce({ power: 'ON', brightness: 50 })
+      await settle(internals.createPowerSetter(device)(true, jest.fn()))
+      await jest.advanceTimersByTimeAsync(EARLIER_WRITE_ECHO_MS)
+
+      const callback = jest.fn()
+      const tap = internals.createPowerSetter(device)(false, callback)
+      await jest.advanceTimersByTimeAsync(WRITE_COALESCE_MS)
+      reports().handleWebSocketUpdate(echo({ power: 'OFF' }))
+      await jest.advanceTimersByTimeAsync(0)
+      await tap
+
+      expect(callback).toHaveBeenCalledWith()
     })
 
     it('does not end the tap on a status read, even one requested after the tap was sent', async () => {
@@ -3194,11 +3296,9 @@ describe('Write budget, failed-write re-read, and reconnect resync', () => {
       const tap = internals.createLevelSetter(device)(40, callback)
       await jest.advanceTimersByTimeAsync(WRITE_COALESCE_MS)
 
-      reports().handleWebSocketUpdate({ id: device.id, brightness: 40 })
-      await jest.advanceTimersByTimeAsync(WRITE_BUDGET_MS)
-      await tap
+      reports().handleWebSocketUpdate(echo({ brightness: 40 }))
 
-      expect(callback).toHaveBeenCalledWith(expect.any(Error))
+      expect(await outcomeOf(tap, callback)).toBeInstanceOf(Error)
     })
   })
 
