@@ -17,6 +17,7 @@ import type { AddressInfo } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { FAKE_EMAIL, FAKE_PASSWORD, FakeLeviton, placeholderDevice, startFakeLeviton } from '../support/fake-leviton'
+import { waitFor } from '../support/wait-for'
 
 const PROBES = path.join(__dirname, '..', '..', 'probes')
 const RUN_TIMEOUT_MS = 30_000
@@ -114,6 +115,18 @@ function expectNoPrivateValues(run: ProbeRun): void {
       expect(text).not.toContain(value)
     }
   }
+}
+
+/**
+ * Pushes a change to a device once the probe's subscription to it has reached the fake. The
+ * probe prints that it is ready right after sending its subscriptions, and the fake may not have
+ * read them yet; a push before that reaches no one.
+ */
+function pushWhenSubscribed(deviceId: number, data: Record<string, unknown>, beforePush?: () => void): Promise<void> {
+  return waitFor(() => fake.subscriptions.has(String(deviceId)), `the probe to subscribe to ${deviceId}`).then(() => {
+    beforePush?.()
+    fake.push(deviceId, data)
+  })
 }
 
 /** Calls `action` once, the first time `marker` shows up in the output. */
@@ -239,12 +252,13 @@ describe('API shape probe', () => {
 
 describe('freshness probe', () => {
   it('measures how long REST takes to show a pushed change', async () => {
+    let pushed: Promise<void> | undefined
     const run = await runProbe('freshness.mjs', ['--duration', '1500ms'], {
       onOutput: once('Ready.', () => {
-        fake.setDeviceState(DEVICE_IDS[0], { power: 'OFF' })
-        fake.push(DEVICE_IDS[0], { power: 'OFF' })
+        pushed = pushWhenSubscribed(DEVICE_IDS[0], { power: 'OFF' }, () => fake.setDeviceState(DEVICE_IDS[0], { power: 'OFF' }))
       }),
     })
+    await pushed
     expect(run.code).toBe(0)
     const [sample] = recordsOf('freshness').filter(row => row.check === 'fresh')
     expect(sample).toMatchObject({ id: expect.stringMatching(/^id-\d+$/), pushed: { power: 'OFF' }, singleLagMs: expect.any(Number), listLagMs: expect.any(Number) })
@@ -275,9 +289,13 @@ describe('sign-in probe', () => {
 
 describe('WebSocket probe', () => {
   it('records every frame with the device ids replaced by aliases', async () => {
+    let pushed: Promise<void> | undefined
     const run = await runProbe('websocket.mjs', ['--duration', '1s', '--wide'], {
-      onOutput: once('Ready after', () => fake.push(DEVICE_IDS[1], { power: 'ON', rssi: -40 })),
+      onOutput: once('Ready after', () => {
+        pushed = pushWhenSubscribed(DEVICE_IDS[1], { power: 'ON', rssi: -40 })
+      }),
     })
+    await pushed
     expect(run.code).toBe(0)
     const frames = recordsOf('websocket').filter(row => row.check === 'frame').map(row => row.frame as Record<string, unknown>)
     expect(frames.map(frame => frame.type)).toEqual(expect.arrayContaining(['status', 'challenge', 'notification']))
