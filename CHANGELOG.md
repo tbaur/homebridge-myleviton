@@ -5,6 +5,18 @@ All notable changes to homebridge-myleviton will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.4.3](https://github.com/tbaur/homebridge-myleviton/compare/v4.4.2...v4.4.3) (2026-11-30)
+
+
+### Bug Fixes
+
+* count a tap as done when Leviton reports the change ([#162](https://github.com/tbaur/homebridge-myleviton/issues/162)) ([fb351d0](https://github.com/tbaur/homebridge-myleviton/commit/fb351d0dcbf4063768c797ffe3499a3e0958fa5f))
+* keep polling and discovery going during load balancer bursts ([#160](https://github.com/tbaur/homebridge-myleviton/issues/160)) ([c2d9655](https://github.com/tbaur/homebridge-myleviton/commit/c2d9655302eb28634c7ae6e6a2576907bed07a4f))
+* never treat a device listed with a blank serial as a new accessory ([#161](https://github.com/tbaur/homebridge-myleviton/issues/161)) ([404e8f4](https://github.com/tbaur/homebridge-myleviton/commit/404e8f43d7bb13ce452ccb11c7bbc39e33ec7ad8))
+* sign in again when the reachability check is refused ([404e8f4](https://github.com/tbaur/homebridge-myleviton/commit/404e8f43d7bb13ce452ccb11c7bbc39e33ec7ad8))
+* skip reading each device on its own at startup when its device list fails ([c2d9655](https://github.com/tbaur/homebridge-myleviton/commit/c2d9655302eb28634c7ae6e6a2576907bed07a4f))
+* start no WebSocket or polling after Homebridge shuts down during startup ([404e8f4](https://github.com/tbaur/homebridge-myleviton/commit/404e8f43d7bb13ce452ccb11c7bbc39e33ec7ad8))
+
 ## [4.4.2](https://github.com/tbaur/homebridge-myleviton/compare/v4.4.1...v4.4.2) (2026-11-29)
 
 
