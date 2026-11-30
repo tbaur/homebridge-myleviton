@@ -21,6 +21,7 @@ module.exports = [
       'node_modules/**',
       'coverage/**',
       'dist/**',
+      'probes/output/**',
       '*.config.js', // Don't lint config files
     ],
   },
@@ -105,6 +106,45 @@ module.exports = [
       'quotes': ['error', 'single', { avoidEscape: true, allowTemplateLiterals: true }],
       'comma-dangle': ['error', 'always-multiline'],
     },
+  },
+  {
+    // The probes are plain JavaScript checked by TypeScript (// @ts-check, see probes/tsconfig.json),
+    // so they get the same type-aware rules as the TypeScript sources.
+    files: ['probes/**/*.mjs', 'probes/**/*.cjs'],
+    languageOptions: {
+      ecmaVersion: 2022,
+      parser: tsParser,
+      parserOptions: {
+        project: './probes/tsconfig.json',
+        tsconfigRootDir: __dirname,
+      },
+      globals: {
+        ...globals.node,
+      },
+    },
+    plugins: {
+      '@typescript-eslint': tsPlugin,
+    },
+    rules: {
+      ...typeCheckedRules,
+      '@typescript-eslint/switch-exhaustiveness-check': ['error', { considerDefaultExhaustiveForUnions: true }],
+      '@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_', varsIgnorePattern: '^_' }],
+      'eqeqeq': ['error', 'always', { null: 'ignore' }],
+      'no-var': 'error',
+      'prefer-const': 'error',
+      'curly': ['error', 'all'],
+      'semi': ['error', 'never'],
+      'quotes': ['error', 'single', { avoidEscape: true, allowTemplateLiterals: true }],
+      'comma-dangle': ['error', 'always-multiline'],
+    },
+  },
+  {
+    files: ['probes/**/*.mjs'],
+    languageOptions: { sourceType: 'module' },
+  },
+  {
+    files: ['probes/**/*.cjs'],
+    languageOptions: { sourceType: 'commonjs' },
   },
   {
     // Jest mocks and require() are typed `any`, so these rules would flag

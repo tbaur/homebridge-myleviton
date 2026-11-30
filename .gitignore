@@ -48,3 +48,6 @@ build/
 *.temp
 .cache/
 .npm-cache/
+
+# Probe results (probes/README.md)
+probes/output/
