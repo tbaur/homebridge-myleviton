@@ -121,12 +121,15 @@ describe('LevitonSignals', () => {
       })
     })
 
-    it('writes both signals inactive after a successful sign-in', () => {
+    it('writes auth-failed inactive after a successful sign-in, and leaves cloud-offline unwritten', () => {
       signals.start()
       signals.recordSignInResult(false)
 
       expect(lastState(writer, SIGNAL_AUTH_FAILED)).toMatchObject({ active: false })
-      expect(lastState(writer, SIGNAL_CLOUD_OFFLINE)).toMatchObject({ active: false })
+      // The cloud is not proven reachable yet. Writing cloud-offline inactive
+      // now would resolve a page left open by the previous run, and the end of
+      // the grace period would open a new one.
+      expect(lastState(writer, SIGNAL_CLOUD_OFFLINE)).toBeUndefined()
     })
 
     it('keeps cloud-offline off while the sign-in is rejected', () => {

@@ -82,9 +82,12 @@ export class LevitonSignals {
 
   /**
    * Report the outcome of a sign-in. A rejection counts as reaching the cloud,
-   * so one cause sends one page. An accepted sign-in does not: the plugin can
-   * still fail to load or control devices afterwards, and only
-   * `setCloudReachable(true)` from discovery, polls or push ends an outage.
+   * so one cause sends one page. An accepted sign-in does not, and it writes
+   * nothing for cloud-offline: the plugin can still fail to load or control
+   * devices afterwards, and only `setCloudReachable(true)` from discovery,
+   * polls or push ends an outage. Writing cloud-offline inactive here would
+   * resolve a page that the previous run left open, and the end of the grace
+   * period would then open a new one.
    */
   recordSignInResult(isRejected: boolean): void {
     if (this.isClosed) {
@@ -106,7 +109,6 @@ export class LevitonSignals {
       this.isCloudOfflineConfirmed = false
       this.setCloudReachable(false)
     }
-    this.writeCloudOffline()
   }
 
   /** Stop the grace timer and close the store. Never clears a signal. */
