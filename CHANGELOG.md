@@ -5,6 +5,14 @@ All notable changes to homebridge-myleviton will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.4.6](https://github.com/tbaur/homebridge-myleviton/compare/v4.4.5...v4.4.6) (2026-12-06)
+
+
+### Bug Fixes
+
+* keep a PagerDuty page open when Homebridge restarts ([#173](https://github.com/tbaur/homebridge-myleviton/issues/173)) ([5dc9c2d](https://github.com/tbaur/homebridge-myleviton/commit/5dc9c2d7abb9a48ed97badcdd8436804276e4c87))
+* retry PagerDuty signal writes that fail ([5dc9c2d](https://github.com/tbaur/homebridge-myleviton/commit/5dc9c2d7abb9a48ed97badcdd8436804276e4c87))
+
 ## [4.4.5](https://github.com/tbaur/homebridge-myleviton/compare/v4.4.4...v4.4.5) (2026-11-30)
 
 
