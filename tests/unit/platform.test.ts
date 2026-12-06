@@ -3000,11 +3000,84 @@ describeWithSqlite('PagerDuty signals', () => {
 
       await jest.advanceTimersByTimeAsync(CLOUD_OFFLINE_GRACE_MS)
 
+      // auth-failed is not written: the account has not loaded, so whether
+      // Leviton refuses it is still unknown.
+      expect(readActive()).toEqual({ 'cloud-offline': 1 })
+    } finally {
+      await mocks.mockAPI.emit('shutdown')
+      jest.useRealTimers()
+    }
+  })
+
+  it('clears auth-failed when a sign-in rejected at startup then works, before the account loads', async () => {
+    jest.useFakeTimers()
+    try {
+      mocks.mockClient.login.mockRejectedValueOnce(new AuthenticationError('Unauthorized: Unauthorized'))
+      mocks.mockClient.getResidentialPermissions.mockRejectedValue(new Error('502 Bad Gateway'))
+      new LevitonDecoraSmartPlatform(mocks.mockLog, signalsConfig, mocks.mockAPI)
+      // Not awaited: startup keeps retrying until the timers run.
+      void mocks.mockAPI.emit('didFinishLaunching')
+      await jest.advanceTimersByTimeAsync(1_000)
+      expect(readActive()).toEqual({ 'auth-failed': 1, 'cloud-offline': 0 })
+
+      // The sign-in retry after a minute works, and devices still do not load.
+      await jest.advanceTimersByTimeAsync(60_000)
+      expect(mocks.mockClient.login).toHaveBeenCalledTimes(2)
+      expect(readActive()['auth-failed']).toBe(0)
+
+      // The sign-in problem is over, so an outage that continues pages as cloud-offline.
+      await jest.advanceTimersByTimeAsync(CLOUD_OFFLINE_GRACE_MS)
       expect(readActive()).toEqual({ 'auth-failed': 0, 'cloud-offline': 1 })
     } finally {
       await mocks.mockAPI.emit('shutdown')
       jest.useRealTimers()
     }
+  })
+
+  describe('after a restart with a page still open', () => {
+    /** Leaves a signal active in the store, as the previous run would have. */
+    const leaveActive = (signal: string) => {
+      const previousRun = new PagerDutySignals({ plugin: 'homebridge-myleviton', storagePath, log: { warn: jest.fn() } })
+      previousRun.write(signal, { active: true, severity: 'critical', summary: 'Left open by the previous run' })
+      previousRun.close()
+    }
+
+    /** Every active value this run wrote for one signal, in order. */
+    const writtenActive = (writeSpy: jest.SpyInstance, signal: string): boolean[] =>
+      writeSpy.mock.calls
+        .filter(([name]) => name === signal)
+        .map(([, state]) => (state as { active: boolean }).active)
+
+    it('does not write cloud-offline inactive when sign-in works but devices do not load', async () => {
+      leaveActive('cloud-offline')
+      const writeSpy = jest.spyOn(PagerDutySignals.prototype, 'write')
+      mocks.mockClient.getResidentialPermissions.mockRejectedValue(new Error('502 Bad Gateway'))
+      await launch(signalsConfig)
+
+      expect(mocks.mockClient.login).toHaveBeenCalled()
+      expect(writtenActive(writeSpy, 'cloud-offline')).not.toContain(false)
+      expect(readActive()['cloud-offline']).toBe(1)
+    })
+
+    it('does not write auth-failed inactive before the account loads', async () => {
+      leaveActive('auth-failed')
+      const writeSpy = jest.spyOn(PagerDutySignals.prototype, 'write')
+      mocks.mockClient.getResidentialPermissions.mockRejectedValue(new AuthenticationError('Forbidden: Forbidden'))
+      await launch(signalsConfig)
+
+      // Sign-in works and discovery is refused again: the page stays open,
+      // with no resolve and re-open in between.
+      expect(writtenActive(writeSpy, 'auth-failed')).toEqual([true])
+      expect(readActive()['auth-failed']).toBe(1)
+    })
+
+    it('clears both signals once the account loads and the cloud answers', async () => {
+      leaveActive('cloud-offline')
+      leaveActive('auth-failed')
+      await launch(signalsConfig)
+
+      expect(readActive()).toEqual({ 'auth-failed': 0, 'cloud-offline': 0 })
+    })
   })
 })
 

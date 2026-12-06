@@ -374,6 +374,10 @@ export class LevitonDecoraSmartPlatform {
   // Set when discovery is refused (401/403) after a successful sign-in, so that
   // sign-in alone does not clear the auth-failed signal at each retry.
   private isAccountAccessRefused = false
+  // Set once the account has loaded in this run. Until then, whether Leviton
+  // refuses the account is unknown, so a sign-in that works does not clear
+  // auth-failed: that would resolve a page the previous run left open.
+  private hasLoadedAccount = false
   
   // WebSocket connection
   private webSocket: LevitonWebSocket | null = null
@@ -798,8 +802,9 @@ export class LevitonDecoraSmartPlatform {
     // Get residential permissions — iterate all accounts/residences and merge devices.
     this.log.info('Loading residence information...')
     const permissions = await this.client.getResidentialPermissions(personId, token, debugLog)
-    if (this.isAccountAccessRefused) {
+    if (this.isAccountAccessRefused || !this.hasLoadedAccount) {
       this.isAccountAccessRefused = false
+      this.hasLoadedAccount = true
       this.signals?.recordSignInResult(false)
     }
 
@@ -2711,9 +2716,11 @@ export class LevitonDecoraSmartPlatform {
     this.hasStartedSigningIn = true
     try {
       const loginResponse = await this.client.login(this.config.email, this.config.password, debugLog)
-      // While discovery is refused, a working sign-in alone does not end the
-      // auth-failed signal; loading the account does.
-      if (!this.isAccountAccessRefused) {
+      // A working sign-in ends the auth-failed signal when this run saw the
+      // sign-in rejected, or once the account has loaded, unless discovery is
+      // refused. Before the account first loads, auth-failed may hold a
+      // refusal from the previous run, and only loading the account ends it.
+      if (!this.isAccountAccessRefused && (this.hasLoadedAccount || this.signInFailure === 'rejected')) {
         this.signals?.recordSignInResult(false)
       }
       this.leaveSignInFailed()

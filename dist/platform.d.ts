@@ -31,6 +31,7 @@ export declare class LevitonDecoraSmartPlatform {
     private readonly refusedResources;
     private isInitializing;
     private isAccountAccessRefused;
+    private hasLoadedAccount;
     private webSocket;
     private pollingInterval;
     private isPolling;
