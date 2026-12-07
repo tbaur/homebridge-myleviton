@@ -5,6 +5,13 @@ All notable changes to homebridge-myleviton will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.4.8](https://github.com/tbaur/homebridge-myleviton/compare/v4.4.7...v4.4.8) (2026-12-07)
+
+
+### Bug Fixes
+
+* stop logging a timed-out WebSocket attempt as a second error ([#181](https://github.com/tbaur/homebridge-myleviton/issues/181)) ([d406080](https://github.com/tbaur/homebridge-myleviton/commit/d4060807c0e2d078ae3092c56e016187044d4a7c))
+
 ## [4.4.7](https://github.com/tbaur/homebridge-myleviton/compare/v4.4.6...v4.4.7) (2026-12-07)
 
 
