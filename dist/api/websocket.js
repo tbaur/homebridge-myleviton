@@ -295,6 +295,8 @@ class LevitonWebSocket {
             return;
         }
         let isOpen = false;
+        // Set when the timeout closes this attempt; ws then reports that close as an error.
+        let closedByTimeout = false;
         // Runs until the server says ready, not just until the socket opens: a
         // socket that opens but never authenticates would otherwise sit idle with
         // no ping and no reconnect.
@@ -320,6 +322,7 @@ class LevitonWebSocket {
                 }
                 else {
                     this.logger.error('WebSocket connection timeout');
+                    closedByTimeout = true;
                     this.ws.close();
                 }
             }
@@ -384,8 +387,8 @@ class LevitonWebSocket {
                 return;
             }
             // An attempt that never opened (a 502 from the load balancer, a handshake
-            // timeout) was already logged by the error handler, and ws always gives
-            // it 1006. Nothing was connected, so it is not logged as a drop.
+            // timeout) was already logged by the error handler or the timeout, and ws
+            // always gives it 1006. Nothing was connected, so it is not logged as a drop.
             if (!wasOpen) {
                 this.logger.debug(`WebSocket closed before it connected: ${code}`);
                 this.scheduleReconnect();
@@ -400,7 +403,8 @@ class LevitonWebSocket {
             this.removeTimer(connectionTimeout);
             this.handshakeTimer = null;
             const message = `WebSocket error: ${error.message || 'Unknown error'}`;
-            if (this.isClosed) {
+            // A close the plugin made itself, on shutdown or after the timeout line.
+            if (this.isClosed || closedByTimeout) {
                 this.logger.debug(message);
             }
             else {
