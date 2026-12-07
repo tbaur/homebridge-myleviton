@@ -219,7 +219,7 @@ A change to both power and brightness (or fan speed) is logged as one line.
 |-------|---------|
 | `HomeKit` | A write sent by this plugin. When one HomeKit action sets both power and brightness (or fan speed), the plugin sends them to Leviton in one request. A newer write for the same device cancels an older one that is still in flight or waiting to retry, so a late retry cannot undo it. HomeKit then gets the newer write's result for both. `2 attempts` means the request had to be sent again. `ws confirmed` means no answer came, and Leviton's WebSocket update confirmed the write instead. A failed write logs `Zone One: ON (HomeKit) failed after …`. |
 | `At switch` | The switch reported a change of its own, such as a paddle press. Changes from a Leviton schedule can also show this label. |
-| `Switch applied command` | The switch reported that it applied a command from the cloud, and no cloud command for it arrived in the 3 seconds before. Seen right after a paddle press, it means the switch applied an older command late. |
+| `Switch applied command` | The switch reported that it applied a command from the cloud, and no cloud command for it arrived in the 3 seconds before. Seen right after a paddle press, it means the switch applied its last cloud command again; see [A light turns back on](KNOWN-ISSUES.md#a-light-turns-back-on-after-you-turn-it-off-at-the-switch). |
 | `Switch timer` | The switch's auto-off timer turned it off. |
 | `Switch schedule` | A schedule stored on the switch changed it. |
 | `Leviton app` | A command sent through Leviton's cloud, such as the My Leviton app, the web app, or a scene. |
