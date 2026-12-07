@@ -5,6 +5,13 @@ All notable changes to homebridge-myleviton will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.4.7](https://github.com/tbaur/homebridge-myleviton/compare/v4.4.6...v4.4.7) (2026-12-07)
+
+
+### Bug Fixes
+
+* stop logging a failed WebSocket attempt as a dropped connection ([#179](https://github.com/tbaur/homebridge-myleviton/issues/179)) ([c5ffab8](https://github.com/tbaur/homebridge-myleviton/commit/c5ffab800d51a921df7104a7a32bde6b0087c84a))
+
 ## [4.4.6](https://github.com/tbaur/homebridge-myleviton/compare/v4.4.5...v4.4.6) (2026-12-06)
 
 
