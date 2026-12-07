@@ -1364,6 +1364,32 @@ describe('LevitonWebSocket load balancer logging', () => {
     ws.close()
   })
 
+  // Closing a connecting socket makes ws emit an error. After a timeout that
+  // close is the plugin's own, so the timeout is the only error line.
+  it('logs a timed-out attempt as one error', () => {
+    jest.useFakeTimers()
+    const ws = new LevitonWebSocket(login, [], jest.fn(), logger, { connectionTimeout: 1000 })
+    ws.connect()
+    const socket = lastSocket()
+    jest.advanceTimersByTime(1000)
+    socket.triggerError('WebSocket was closed before the connection was established')
+    socket.triggerClose(1006)
+
+    const errorLines = () => logger.error.mock.calls.map(call => String(call[0]))
+    expect(errorLines()).toEqual(['WebSocket connection timeout'])
+    expect(debugLines()).toContain('WebSocket error: WebSocket was closed before the connection was established')
+
+    // The next attempt is a new socket: its errors are logged as errors again.
+    // The reconnect delay is 0.8 to 1.2 s, so 1.2 s reaches the next socket
+    // before its own 1 s timeout can fire.
+    jest.advanceTimersByTime(1200)
+    const next = lastSocket()
+    expect(next).not.toBe(socket)
+    next.triggerError('Unexpected server response: 502')
+    expect(errorLines()).toEqual(['WebSocket connection timeout', 'WebSocket error: Unexpected server response: 502'])
+    ws.close()
+  })
+
   it('logs the server and DNS addresses at debug on connect', async () => {
     const resolveAll = jest.fn().mockResolvedValue(addrs('192.0.2.11', '192.0.2.10'))
     const ws = new LevitonWebSocket(login, [], jest.fn(), logger, { resolveAll })
