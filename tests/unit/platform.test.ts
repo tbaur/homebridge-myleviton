@@ -3860,6 +3860,81 @@ describe('Write budget, failed-write re-read, and reconnect resync', () => {
       expect(classify({ power: 'ON', sender: 'switch' })).toBe('atSwitch')
     })
 
+    // In recorded captures, the switch's report after a cloud command carried
+    // reason 3 or none, never a paddle or timer reason.
+    it('logs a paddle press right after a HomeKit write, and the switch report after it', async () => {
+      await settle(internals.createPowerSetter(device)(true, jest.fn()))
+      ;(accessory.getService().getCharacteristic() as MockCharacteristic).value = true
+      await jest.advanceTimersByTimeAsync(4000)
+      push({ power: 'OFF', sender: 'switch', changeReason: 1 })
+      push({ power: 'ON', sender: 'switch', changeReason: 3 })
+
+      expect(changeLines().filter(line => !line.includes('(HomeKit'))).toEqual([
+        'Test Light: OFF (At switch)',
+        'Test Light: ON (Switch applied command)',
+      ])
+    })
+
+    it('logs a paddle press that comes while a HomeKit write is still running', async () => {
+      mocks.mockClient.setDeviceState.mockImplementation(() => new Promise(() => {}))
+      const pending = internals.createPowerSetter(device)(true, jest.fn())
+      ;(accessory.getService().getCharacteristic() as MockCharacteristic).value = true
+      await jest.advanceTimersByTimeAsync(1000)
+      push({ power: 'OFF', sender: 'switch', changeReason: 1 })
+
+      expect(changeLines()).toEqual(['Test Light: OFF (At switch)'])
+      await jest.advanceTimersByTimeAsync(WRITE_BUDGET_MS)
+      await pending
+    })
+
+    it('logs the switch report after a paddle press that came while a HomeKit write was running', async () => {
+      mocks.mockClient.setDeviceState.mockImplementation(
+        () => new Promise(resolve => setTimeout(() => resolve({ power: 'ON' }), 1000)),
+      )
+      const pending = internals.createPowerSetter(device)(true, jest.fn())
+      ;(accessory.getService().getCharacteristic() as MockCharacteristic).value = true
+      await jest.advanceTimersByTimeAsync(500)
+      push({ power: 'OFF', sender: 'switch', changeReason: 1 })
+      await jest.advanceTimersByTimeAsync(1000)
+      await pending
+      push({ power: 'ON', sender: 'switch', changeReason: 3 })
+
+      expect(changeLines().filter(line => !line.includes('(HomeKit'))).toEqual([
+        'Test Light: OFF (At switch)',
+        'Test Light: ON (Switch applied command)',
+      ])
+    })
+
+    it('still treats a cloud update right after a HomeKit write as its echo after a paddle press', async () => {
+      await settle(internals.createPowerSetter(device)(true, jest.fn()))
+      ;(accessory.getService().getCharacteristic() as MockCharacteristic).value = true
+      push({ power: 'OFF', sender: 'switch', changeReason: 1 })
+      push({ power: 'ON', sender: 'cloud', hasClientId: true })
+
+      expect(changeLines().filter(line => !line.includes('(HomeKit'))).toEqual(['Test Light: OFF (At switch)'])
+    })
+
+    it('treats switch reports as echoes again once a new HomeKit write starts', async () => {
+      await settle(internals.createPowerSetter(device)(true, jest.fn()))
+      ;(accessory.getService().getCharacteristic() as MockCharacteristic).value = true
+      push({ power: 'OFF', sender: 'switch', changeReason: 1 })
+      await settle(internals.createPowerSetter(device)(true, jest.fn()))
+      ;(accessory.getService().getCharacteristic() as MockCharacteristic).value = true
+      push({ power: 'OFF', sender: 'switch' })
+
+      expect(changeLines().filter(line => !line.includes('(HomeKit'))).toEqual(['Test Light: OFF (At switch)'])
+    })
+
+    it('still does not log a switch report without a paddle reason right after a HomeKit write', async () => {
+      await settle(internals.createPowerSetter(device)(true, jest.fn()))
+      ;(accessory.getService().getCharacteristic() as MockCharacteristic).value = true
+      await jest.advanceTimersByTimeAsync(4000)
+      push({ power: 'OFF', sender: 'switch' })
+      push({ power: 'ON', sender: 'switch', changeReason: 3 })
+
+      expect(changeLines().filter(line => !line.includes('(HomeKit'))).toEqual([])
+    })
+
     it('omits delivery time when lastUpdated is in the future or over 60s old', () => {
       push({ power: 'ON', sender: 'switch', lastUpdated: Date.now() + 500 })
       push({ power: 'OFF', sender: 'switch', lastUpdated: Date.now() - 61_000 })

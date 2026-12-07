@@ -107,7 +107,8 @@ const MAX_INIT_RETRY_MS = 5 * 60 * 1000;
 const DEFAULT_TOKEN_TTL_SEC = 3600;
 const RECENT_HOMEKIT_COMMAND_TTL_MS = 60_000;
 // A state change this soon after a HomeKit write finishes is that write's echo,
-// not an external change. Longer than WRITE_FAILURE_RECHECK_MS.
+// not an external change, unless the switch reports it as its own (see
+// handleWebSocketUpdate). Longer than WRITE_FAILURE_RECHECK_MS.
 const HOMEKIT_ECHO_WINDOW_MS = 5_000;
 // A switch reports its new state about a second after a cloud command reaches
 // it. A switch report this soon after a command, and agreeing with it, belongs
@@ -349,6 +350,9 @@ class LevitonDecoraSmartPlatform {
     hasLoggedPagerDutySupport = false;
     // Track HomeKit writes (running, and finish time) to avoid logging them as "external"
     recentHomeKitCommands = new Map();
+    // Devices whose switch reported a change of its own (a paddle press, its
+    // timer) since the last HomeKit write to them started.
+    switchActedSinceWrite = new Set();
     inFlightHomeKitWrites = new Map();
     // HomeKit writes waiting out WRITE_COALESCE_MS, keyed by device id
     pendingWrites = new Map();
@@ -876,7 +880,17 @@ class LevitonDecoraSmartPlatform {
         const timing = delivery !== undefined && delivery >= 0 && delivery <= MAX_DELIVERY_MS
             ? `Delivery: ${delivery}ms`
             : undefined;
-        this.applyDeviceUpdate(payload, { source, timing });
+        // The switch gives a reason other than an applied command for a change it
+        // made itself, such as a paddle press or its timer. Its echo of a command
+        // carries no reason or that one, so this report is a real change even
+        // right after a HomeKit write. The switch's reports after it describe the
+        // switch, not the write, until the next HomeKit write starts.
+        const switchOwnChange = payload.sender === 'switch' &&
+            payload.changeReason !== undefined && payload.changeReason !== CHANGE_REASON_COMMAND;
+        if (switchOwnChange) {
+            this.switchActedSinceWrite.add(deviceId);
+        }
+        this.applyDeviceUpdate(payload, { source, timing, switchOwnChange });
     }
     /**
      * Works out where a WebSocket update came from. A cloud message is a command:
@@ -977,7 +991,12 @@ class LevitonDecoraSmartPlatform {
             }
         }
         const changed = powerChange !== undefined || levelChange !== undefined;
-        if (changed && !this.hasRecentHomeKitCommand(device?.id)) {
+        const key = String(id);
+        // While a write is running, a report without a reason may be its echo.
+        const afterSwitchChange = payload.sender === 'switch' && this.switchActedSinceWrite.has(key) &&
+            (this.inFlightHomeKitWrites.get(key) ?? 0) === 0;
+        const external = origin.switchOwnChange === true || afterSwitchChange || !this.hasRecentHomeKitCommand(device?.id);
+        if (changed && external) {
             this.diagnostics.externalChange(origin.source);
             const text = [powerChange, levelChange === undefined ? undefined : `${levelChange}%`].filter(Boolean).join(' ');
             this.log.info(`${accessory.displayName}: ${text} (${this.describeChange(origin)})`, {
@@ -1809,6 +1828,7 @@ class LevitonDecoraSmartPlatform {
         return pending.settled;
     }
     startPendingWrite(device) {
+        this.switchActedSinceWrite.delete(String(device.id));
         // Counted as running from now, so a status read inside the window is not
         // reported as an external change.
         this.inFlightHomeKitWrites.set(String(device.id), (this.inFlightHomeKitWrites.get(String(device.id)) ?? 0) + 1);

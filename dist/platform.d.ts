@@ -56,6 +56,7 @@ export declare class LevitonDecoraSmartPlatform {
     private signals;
     private hasLoggedPagerDutySupport;
     private recentHomeKitCommands;
+    private switchActedSinceWrite;
     private inFlightHomeKitWrites;
     private pendingWrites;
     private writeGeneration;

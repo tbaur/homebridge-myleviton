@@ -229,7 +229,7 @@ A change to both power and brightness (or fan speed) is logged as one line.
 
 The plugin tells the cloud's messages from the switch's by their fields. A cloud command has zeroed daylight-saving fields, plus a `client_id` when an API client sent it. A switch report has the residence's daylight-saving dates, and usually its signal strength (`rssi`) and a change reason (`chgReason`). When the switch confirms a cloud command within 3 seconds and agrees with it, the confirmation gets the command's label. With `loglevel: debug`, each `Device update:` line shows the `sender` and `changeReason` the plugin read.
 
-The time after `HomeKit` runs from the start of the write to Leviton's answer, or to the WebSocket update that confirmed it, whichever came first. `Delivery` is the time from Leviton's `lastUpdated` on the change to the moment the plugin received it. The plugin leaves `Delivery` out when that time is missing, negative, or over 60 seconds. Echoes of a HomeKit write within 5 seconds are not logged again.
+The time after `HomeKit` runs from the start of the write to Leviton's answer, or to the WebSocket update that confirmed it, whichever came first. `Delivery` is the time from Leviton's `lastUpdated` on the change to the moment the plugin received it. The plugin leaves `Delivery` out when that time is missing, negative, or over 60 seconds. Echoes of a HomeKit write within 5 seconds are not logged again. A change that the switch reports as its own, such as a paddle press or its timer, is always logged, and so is every later change that the switch reports, until the next HomeKit write.
 
 ### Last Known State
 
