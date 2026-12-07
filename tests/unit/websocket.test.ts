@@ -1300,6 +1300,11 @@ describe('LevitonWebSocket load balancer logging', () => {
     logger = { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() }
   })
 
+  // Some tests here use fake timers; a failed assertion must not leave them on.
+  afterEach(() => {
+    jest.useRealTimers()
+  })
+
   const infoLines = () => logger.info.mock.calls.map(call => String(call[0]))
   const debugLines = () => logger.debug.mock.calls.map(call => String(call[0]))
   const lastSocket = (): MockWebSocket => {
@@ -1324,12 +1329,38 @@ describe('LevitonWebSocket load balancer logging', () => {
     ws.close()
   })
 
-  it('leaves the length off when the socket never opened', () => {
-    const ws = new LevitonWebSocket(login, [], jest.fn(), logger)
+  // ws reports an attempt that never opened as an error, then a close with
+  // 1006. Nothing was connected, so nothing dropped.
+  it('does not report a dropped connection when the load balancer refuses the attempt', () => {
+    jest.useFakeTimers()
+    const onConnectionChange = jest.fn()
+    const ws = new LevitonWebSocket(login, [], jest.fn(), logger, { onConnectionChange })
     ws.connect()
+    lastSocket().triggerError('Unexpected server response: 502')
     lastSocket().triggerClose(1006)
 
-    expect(infoLines()).toContain('WebSocket closed: 1006 (connection dropped)')
+    expect(logger.error).toHaveBeenCalledWith('WebSocket error: Unexpected server response: 502')
+    expect(infoLines().filter(line => line.startsWith('WebSocket closed'))).toEqual([])
+    expect(debugLines()).toContain('WebSocket closed before it connected: 1006')
+    expect(infoLines()).toContainEqual(expect.stringMatching(/^WebSocket reconnecting in \ds \(1\/10\)$/))
+    expect(onConnectionChange).toHaveBeenCalledWith(false)
+    ws.close()
+  })
+
+  it('does not report a dropped connection when the attempt times out before it opens', () => {
+    jest.useFakeTimers()
+    const ws = new LevitonWebSocket(login, [], jest.fn(), logger, { connectionTimeout: 1000 })
+    ws.connect()
+    const socket = lastSocket()
+    jest.advanceTimersByTime(1000)
+    expect(socket.close).toHaveBeenCalled()
+    // What ws emits when a connecting socket is closed.
+    socket.triggerError('WebSocket was closed before the connection was established')
+    socket.triggerClose(1006)
+
+    expect(logger.error).toHaveBeenCalledWith('WebSocket connection timeout')
+    expect(infoLines().filter(line => line.startsWith('WebSocket closed'))).toEqual([])
+    expect(infoLines()).toContainEqual(expect.stringMatching(/^WebSocket reconnecting in \ds \(1\/10\)$/))
     ws.close()
   })
 
