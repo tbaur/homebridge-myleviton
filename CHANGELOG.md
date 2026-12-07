@@ -5,6 +5,13 @@ All notable changes to homebridge-myleviton will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.4.9](https://github.com/tbaur/homebridge-myleviton/compare/v4.4.8...v4.4.9) (2026-12-07)
+
+
+### Bug Fixes
+
+* log a paddle press that comes right after a HomeKit write ([#184](https://github.com/tbaur/homebridge-myleviton/issues/184)) ([9158ff9](https://github.com/tbaur/homebridge-myleviton/commit/9158ff9575373a9f3f04c336be8d7b4f49dc9666))
+
 ## [4.4.8](https://github.com/tbaur/homebridge-myleviton/compare/v4.4.7...v4.4.8) (2026-12-07)
 
 
