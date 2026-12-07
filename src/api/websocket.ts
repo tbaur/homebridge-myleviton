@@ -413,6 +413,7 @@ export class LevitonWebSocket {
 
     this.ws.on('close', (code: number, reason: Buffer) => {
       this.clearTimers()
+      const wasOpen = isOpen
       const after = isOpen && this.openedAt !== null ? ` after ${formatDuration(Date.now() - this.openedAt)}` : ''
       isOpen = false
       this.isConnecting = false
@@ -450,6 +451,15 @@ export class LevitonWebSocket {
       // Remote normal closes still require reconnecting to preserve push updates.
       if (code === 1000) {
         this.logger.info(`WebSocket closed normally by remote${after}`)
+        this.scheduleReconnect()
+        return
+      }
+
+      // An attempt that never opened (a 502 from the load balancer, a handshake
+      // timeout) was already logged by the error handler, and ws always gives
+      // it 1006. Nothing was connected, so it is not logged as a drop.
+      if (!wasOpen) {
+        this.logger.debug(`WebSocket closed before it connected: ${code}`)
         this.scheduleReconnect()
         return
       }
