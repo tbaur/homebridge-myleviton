@@ -130,7 +130,7 @@ The plugin does not answer HomeKit before Leviton confirms the change. If it did
 ### What the plugin does
 
 1. Finishes every write within **8 seconds**, below HomeKit's 9-second limit, so HomeKit always gets the real result
-2. Gives each attempt **2.5 seconds**. An attempt that gets no answer, a network error or a 5xx is sent again after a short pause (250 ms, then twice as long each time), up to 5 attempts as long as they fit in the 8 seconds. During a load balancer burst about half of requests fail, so a second or third attempt usually gets through. A slow attempt that Leviton applies after all means the switch gets the same command twice; that only matters if someone changes the switch in those same few seconds, as in [A light turns back on](#a-light-turns-back-on-after-you-turn-it-off-at-the-switch).
+2. Gives each attempt **2.5 seconds**. An attempt that gets no answer, a network error or a 5xx is sent again after a short pause (250 ms, then twice as long each time), up to 5 attempts as long as they fit in the 8 seconds. During a load balancer burst about half of requests fail, so a second or third attempt usually gets through. A slow attempt that Leviton applies after all means the switch gets the same command twice; that only matters if someone changes the switch in those same few seconds.
 3. Never holds a write back because other requests failed: during a load balancer burst about half of requests still succeed
 4. Counts a write as done as soon as Leviton's echo of the command on the WebSocket shows the requested state, even when the answer to the request itself is late. When a request had to be sent again, the log then says `<name>: ON 30% (HomeKit | 2614ms, 2 attempts, ws confirmed)`. Leviton can echo a change with a level as two updates, and the write is done once both have come. The switch's own reports never count, because they can come many seconds later and describe an earlier command. A status read never counts either, because Leviton's REST answers can lag the switch by seconds. A write that starts within 11 seconds of another write to the same light waits for Leviton's answer, because the echo it sees may be the earlier write's.
 5. If Leviton has not confirmed the change within 8 seconds, cancels the request and reports a failure; Home keeps showing the last confirmed state, and the log shows `<name>: ON (HomeKit) failed after ...`
@@ -155,25 +155,26 @@ The plugin does not answer HomeKit before Leviton confirms the change. If it did
 
 ```
 [myleviton] Zone One: OFF (At switch | Delivery: 45ms)
-[myleviton] Zone One: ON 30% (Switch applied command | Delivery: 48ms)
+[myleviton] Zone One: ON (Switch applied command | Delivery: 48ms)
 ```
 
-The light comes back on about half a second after the paddle turned it off. No app, scene, or automation ran at that moment.
+The light comes back on within about 2 seconds after the paddle turned it off. Nothing sent a command to it at that moment: with `loglevel: debug`, there is no `sender=cloud` update for the switch and no HomeKit write to it before the return.
 
 ### What it means
 
-The switch reported that it applied a command from Leviton's cloud, but no command reached the cloud just before. The switch applied an older command late. This has been seen on switches that got two commands at almost the same moment, such as a power command and a brightness command from one automation.
+The switch applies the last command that it got from Leviton's cloud again. The light comes back at the level that command set, even when the command is many minutes old. In logs so far, this happened only when the light had last been turned on from the cloud (for example by a HomeKit automation), never when it had been turned on at the paddle. It does not happen every time, and some switches do it while others in the same home do not. Sending power and level in one request, which the plugin does, does not prevent it. The cause is inside Leviton's switch or cloud.
+
+The switch sometimes reports the return without a change reason. The log then labels it `At switch`.
 
 ### What the plugin does
 
-1. Sends power and brightness from one HomeKit action as one request, so the switch gets one command
-2. Cancels an in-flight or retrying write when a newer HomeKit command for the same device starts, so a late retry cannot turn the light back on
-3. Labels the late command `Switch applied command`, so the log shows that the switch turned the light back on, not an app or an automation
+1. Shows the state that the switch reports, so Home shows the light on again
+2. Labels the return `Switch applied command`, so the log shows that the switch turned the light back on, not an app or an automation
+3. Does not turn the light off again by itself
 
 ### When to follow up
 
-- If it keeps happening, look for another app or program that sends power and brightness to the same switch as separate commands. Its commands show up as `Leviton` or `Other API client` lines.
-- If no other app or program sends commands to the switch, report it to Leviton support with the log lines. The switch decides when it applies a command.
+If it keeps happening on a switch, report it to Leviton support. Set `loglevel` to `debug` and include the `Device update:` lines around a return: they show `sender=switch changeReason=1` for the paddle press, then `sender=switch changeReason=3` for the return, with no `sender=cloud` update between them.
 
 ---
 
