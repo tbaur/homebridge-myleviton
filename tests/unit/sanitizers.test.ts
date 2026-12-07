@@ -224,7 +224,9 @@ describe('truncate', () => {
 
 describe('maskToken', () => {
   it('should not disclose any part of the token', () => {
-    const token = 'abcdefghijklmnop'
+    // No hex characters: the fingerprint is randomly salted hex, so a token
+    // with a run like "cdef" would sometimes match it by chance.
+    const token = 'ghijklmnopqrstuv'
     const result = maskToken(token)
 
     expect(result).not.toContain(token)
