@@ -12,7 +12,7 @@ import type { DeviceType } from '../types'
 export const DIMMER_MODELS = ['DWVAA', 'DW1KD', 'DW6HD', 'D26HD', 'D23LP', 'DW3HL', 'D2ELV', 'D2710', 'DN6HD']
 export const MOTION_DIMMER_MODELS = ['D2MSD']
 export const OUTLET_MODELS = ['DW15R', 'DW15A', 'DW15P', 'D215P', 'D215O']
-export const SWITCH_MODELS = ['DW15S', 'D215S']
+export const SWITCH_MODELS = ['DW15S', 'D215S', 'D315S']
 /** Button controllers — discovered but not exposed as controllable HomeKit devices. */
 export const CONTROLLER_MODELS = ['DW4BC']
 export const FAN_MODELS = ['DW4SF', 'D24SF']

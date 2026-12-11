@@ -30,7 +30,7 @@ afterAll(() => {
 const DIMMER_MODELS = ['DWVAA', 'DW1KD', 'DW6HD', 'D26HD', 'D23LP', 'DW3HL', 'D2ELV', 'D2710', 'DN6HD']
 const MOTION_DIMMER_MODELS = ['D2MSD']
 const OUTLET_MODELS = ['DW15R', 'DW15A', 'DW15P', 'D215P', 'D215O']
-const SWITCH_MODELS = ['DW15S', 'D215S']
+const SWITCH_MODELS = ['DW15S', 'D215S', 'D315S']
 const CONTROLLER_MODELS = ['DW4BC']
 const FAN_MODELS = ['DW4SF', 'D24SF']
 
@@ -2118,8 +2118,8 @@ describe('Device model constants', () => {
   })
 
   it('should have correct switch models', () => {
-    expect(SWITCH_MODELS).toEqual(['DW15S', 'D215S'])
-    expect(SWITCH_MODELS.length).toBe(2)
+    expect(SWITCH_MODELS).toEqual(['DW15S', 'D215S', 'D315S'])
+    expect(SWITCH_MODELS.length).toBe(3)
   })
 
   it('should have correct controller models', () => {

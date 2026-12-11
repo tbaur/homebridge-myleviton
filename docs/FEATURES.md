@@ -35,7 +35,7 @@
 | **Motion Sensor Dimmers** | D2MSD (dimmer + motion sensor in HomeKit) |
 | **Outlets** | DW15P, DW15A, DW15R, D215P, D215O |
 | **Fans** | DW4SF, D24SF |
-| **Switches** | DW15S, D215S |
+| **Switches** | DW15S, D215S, D315S |
 | **Controllers** | DW4BC (skipped - no controllable state) |
 
 ## Architecture
