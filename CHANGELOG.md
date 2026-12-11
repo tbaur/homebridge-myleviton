@@ -5,6 +5,13 @@ All notable changes to homebridge-myleviton will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.5.0](https://github.com/tbaur/homebridge-myleviton/compare/v4.4.9...v4.5.0) (2026-12-11)
+
+
+### Features
+
+* recognize the D315S Wi-Fi switch ([#187](https://github.com/tbaur/homebridge-myleviton/issues/187)) ([ef47ab6](https://github.com/tbaur/homebridge-myleviton/commit/ef47ab6ad3f053bab0841b72ea8bafea87768f3e))
+
 ## [4.4.9](https://github.com/tbaur/homebridge-myleviton/compare/v4.4.8...v4.4.9) (2026-12-07)
 
 
