@@ -138,6 +138,7 @@ Advanced documentation for power users, developers, and troubleshooting.
 |-------|------|------------------|
 | DW15S | Decora Smart 15A Switch | On/Off |
 | D215S | Decora Smart 15A Switch | On/Off |
+| D315S | Decora Smart 15A Switch | On/Off |
 
 ### Outlets
 

@@ -262,27 +262,34 @@ coverageThreshold: {
 
 ## Adding New Device Support
 
-1. **Add to appropriate model array** in `src/platform.ts`:
+The model lists live in `src/platform/device-models.ts`. A model that is in none of them is still exposed as a switch, and the plugin logs `Unknown device model '<model>' for <name>: treating it as a switch` at every startup.
+
+1. **Add the model to the list for its type** in `src/platform/device-models.ts`:
 
 ```typescript
-// For dimmers with brightness control
-const DIMMER_MODELS = ['DWVAA', 'DW1KD', 'DW6HD', 'D26HD', 'D23LP', 'DW3HL', ..., 'NEW_MODEL']
+// Dimmers: On/Off and Brightness (Lightbulb service)
+export const DIMMER_MODELS = [..., 'NEW_MODEL']
 
-// For outlets (on/off only)
-const OUTLET_MODELS = ['DW15R', 'DW15A', 'DW15P', 'D215P', 'D215O', 'NEW_MODEL']
+// Outlets: On/Off (Outlet service)
+export const OUTLET_MODELS = [..., 'NEW_MODEL']
 
-// For switches (on/off only)
-const SWITCH_MODELS = ['DW15S', 'D215S', 'NEW_MODEL']
+// Switches: On/Off (Switch service)
+export const SWITCH_MODELS = [..., 'NEW_MODEL']
 ```
 
-2. **If new service type needed**, add setup function:
+Fans go in `FAN_MODELS` and motion sensor dimmers in `MOTION_DIMMER_MODELS`. A device with no on/off state, such as a button controller, goes in `CONTROLLER_MODELS`: the plugin discovers it but does not add it to HomeKit.
+
+2. **If the device needs a new service type**, add a setup method in `src/platform.ts`, modeled on `setupBasicService()`:
 
 ```typescript
-private async setupNewService(accessory: PlatformAccessory, device: DeviceInfo): Promise<void> {
-  const status = await this.getStatus(device)
-  const service = accessory.getService(hap.Service.NewType, device.name) ||
-                  accessory.addService(hap.Service.NewType, device.name)
-  
+private async setupNewService(accessory: PlatformAccessory, device: DeviceInfo, readStatus = true): Promise<void> {
+  const serviceName = this.getHapDeviceName(device)
+  const existingService = this.getServiceOfType(accessory, hap.Service.NewType)
+  const fallbackStatus = existingService ? this.getCurrentServiceStatus(existingService) : undefined
+  const status = await this.getStatus(device, fallbackStatus, readStatus)
+  const service = existingService || accessory.addService(hap.Service.NewType, serviceName)
+  this.syncServiceName(service, serviceName)
+
   // No 'get' handler — value kept current by WebSocket + polling via updateValue()
   const char = service.getCharacteristic(hap.Characteristic.X)
   char.removeAllListeners('get')
@@ -292,20 +299,22 @@ private async setupNewService(accessory: PlatformAccessory, device: DeviceInfo):
 }
 ```
 
-3. **Update `setupService()`** routing:
+3. **Route the new service type** in `setupService()` in `src/platform.ts`. Also add it to `DeviceType` in `src/types/index.ts` and to `deviceTypeForModel()` in `src/platform/device-models.ts`, which diagnostics use to count devices by type.
 
 ```typescript
-if (NEW_DEVICE_MODELS.includes(model)) {
-  await this.setupNewService(accessory, device, token)
+} else if (NEW_DEVICE_MODELS.includes(model)) {
+  await this.setupNewService(accessory, device, readStatus)
 }
 ```
 
-4. **Add tests** in `tests/unit/platform.test.ts`
+4. **Update the tests** in `tests/unit/platform.test.ts`. The routing tests read the model lists from `device-models.ts`, so a new model in an existing list gets its routing test with no change. Update the expected list in the "Device model constants" tests. A new service type needs its own routing test.
 
-5. **Update documentation**:
+5. **Update the documentation**:
    - `README.md` supported devices table
    - `docs/FEATURES.md` device list
    - `docs/README-DETAILED.md` device tables
+
+6. **Rebuild `dist/`**: run `npm run build` and commit the changed files under `dist/` in the same branch. The plugin runs from `dist/`, and CI fails when `dist/` does not match `src/` (see [RELEASING.md](RELEASING.md)).
 
 ## Code Style
 

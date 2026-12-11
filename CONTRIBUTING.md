@@ -43,7 +43,8 @@ npm run typecheck     # Strict type check of src and tests
 3. Add/update tests
 4. Ensure all tests pass: `npm test`
 5. Ensure linting and type checks pass: `npm run lint` and `npm run typecheck`
-6. Commit with a descriptive message
+6. If anything under `src/` changed, run `npm run build` and commit the rebuilt `dist/`. The plugin runs from `dist/`, and CI fails when `dist/` does not match `src/`.
+7. Commit with a descriptive message
 
 ### Commit Messages
 
@@ -68,7 +69,7 @@ Example: `feat: add support for new dimmer model XYZ`
 - [ ] Tests added/updated
 - [ ] Linting passes
 - [ ] Documentation updated
-- [ ] CHANGELOG.md updated
+- [ ] `dist/` rebuilt and committed (if `src/` changed)
 - [ ] Descriptive PR title
 
 ## Adding Device Support
