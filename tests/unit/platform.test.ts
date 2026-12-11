@@ -16,6 +16,14 @@ import * as os from 'os'
 import * as path from 'path'
 import { AlreadyConfirmedError } from '../../src/errors'
 import { LevitonDecoraSmartPlatform, registerPlatform } from '../../src/platform'
+import {
+  CONTROLLER_MODELS,
+  DIMMER_MODELS,
+  FAN_MODELS,
+  MOTION_DIMMER_MODELS,
+  OUTLET_MODELS,
+  SWITCH_MODELS,
+} from '../../src/platform/device-models'
 import type { LevitonConfig } from '../../src/types'
 import type { HomebridgeAPI, PlatformAccessory } from '../../src/types/hap'
 
@@ -26,15 +34,8 @@ afterAll(() => {
   fs.rmSync(STORAGE_PATH, { recursive: true, force: true })
 })
 
-// Device model constants (matching platform.ts)
-const DIMMER_MODELS = ['DWVAA', 'DW1KD', 'DW6HD', 'D26HD', 'D23LP', 'DW3HL', 'D2ELV', 'D2710', 'DN6HD']
-const MOTION_DIMMER_MODELS = ['D2MSD']
-const OUTLET_MODELS = ['DW15R', 'DW15A', 'DW15P', 'D215P', 'D215O']
-const SWITCH_MODELS = ['DW15S', 'D215S', 'D315S']
-const CONTROLLER_MODELS = ['DW4BC']
-const FAN_MODELS = ['DW4SF', 'D24SF']
-
-// All device models combined
+// The model lists come from src/platform/device-models.ts, so the routing tests
+// below cover every model the platform knows. "Device model constants" pins them.
 const ALL_DIMMER_MODELS = [...DIMMER_MODELS, ...MOTION_DIMMER_MODELS]
 const ALL_CONTROLLABLE_MODELS = [...DIMMER_MODELS, ...MOTION_DIMMER_MODELS, ...FAN_MODELS, ...OUTLET_MODELS, ...SWITCH_MODELS]
 
@@ -626,6 +627,9 @@ describe('LevitonDecoraSmartPlatform', () => {
         await mockAPI.emit('didFinishLaunching')
         
         expect(accessory.getService).toHaveBeenCalledWith('Switch')
+        // An unknown model also gets a Switch service, so only the missing log
+        // line shows that the platform knows this model.
+        expect(mockLog).not.toHaveBeenCalledWith(expect.stringContaining('Unknown device model'))
       })
     })
 
@@ -680,6 +684,7 @@ describe('LevitonDecoraSmartPlatform', () => {
       await mockAPI.emit('didFinishLaunching')
       
       expect(accessory.getService).toHaveBeenCalledWith('Switch')
+      expect(mockLog).toHaveBeenCalledWith(expect.stringContaining("Unknown device model 'UNKNOWN'"))
     })
   })
 

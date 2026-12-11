@@ -21,7 +21,7 @@ Brief description of the changes.
 - [ ] Self-reviewed the code
 - [ ] Added comments for complex logic
 - [ ] Updated documentation if needed
-- [ ] Updated CHANGELOG.md
+- [ ] Rebuilt and committed `dist/` (if `src/` changed)
 
 ## Related Issues
 

@@ -14,7 +14,7 @@ exports.deviceTypeForModel = deviceTypeForModel;
 exports.DIMMER_MODELS = ['DWVAA', 'DW1KD', 'DW6HD', 'D26HD', 'D23LP', 'DW3HL', 'D2ELV', 'D2710', 'DN6HD'];
 exports.MOTION_DIMMER_MODELS = ['D2MSD'];
 exports.OUTLET_MODELS = ['DW15R', 'DW15A', 'DW15P', 'D215P', 'D215O'];
-exports.SWITCH_MODELS = ['DW15S', 'D215S'];
+exports.SWITCH_MODELS = ['DW15S', 'D215S', 'D315S'];
 /** Button controllers — discovered but not exposed as controllable HomeKit devices. */
 exports.CONTROLLER_MODELS = ['DW4BC'];
 exports.FAN_MODELS = ['DW4SF', 'D24SF'];
