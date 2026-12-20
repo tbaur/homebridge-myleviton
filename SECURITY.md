@@ -28,7 +28,7 @@ This plugin implements:
 - **Minimal accessory cache** - Only each device's id, name, serial number, model, manufacturer and firmware version are saved in the Homebridge accessory cache. The home's location, network addresses and Matter setup codes in Leviton's device record are never saved. Any that an older version saved are removed from the cache file at the next startup; Homebridge's backup copy (`accessories/.cachedAccessories.bak`) still holds them until the startup after that
 - **Rate limiting** - Prevents abuse of Leviton API
 - **Input validation** - All configuration inputs are validated
-- **Dependency auditing** - CI runs `npm audit` on every push and pull request, and fails on a moderate or worse runtime advisory or a high or worse advisory anywhere in the tree; the publish job repeats the runtime audit. OSV-Scanner covers the full tree
+- **Dependency auditing** - CI runs `npm audit` on every push and pull request, and fails on a moderate or worse runtime advisory or a high or worse advisory anywhere in the tree; the release workflow's build job repeats the runtime audit. OSV-Scanner covers the full tree
 
 ## Best Practices for Users
 
