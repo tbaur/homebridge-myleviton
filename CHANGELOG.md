@@ -5,6 +5,13 @@ All notable changes to homebridge-myleviton will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.5.1](https://github.com/tbaur/homebridge-myleviton/compare/v4.5.0...v4.5.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* keep lint and test tools away from the published package ([063ac6e](https://github.com/tbaur/homebridge-myleviton/commit/063ac6e2092bdb4e32529ae4a1e16a33674f87b5))
+
 ## [4.5.0](https://github.com/tbaur/homebridge-myleviton/compare/v4.4.9...v4.5.0) (2026-12-11)
 
 
