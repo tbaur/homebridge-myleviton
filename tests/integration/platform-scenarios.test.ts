@@ -663,12 +663,13 @@ describe('platform against the fake Leviton server', () => {
       const readsBefore = readsOf(1002)
 
       await resync()
-      await waitFor(() => readsOf(1002) === readsBefore + 2, 'both refused reads of Zone Two')
+      await waitFor(() => readsOf(1002) >= readsBefore + 2, 'both refused reads of Zone Two')
       // The sign-in in between reconnects the WebSocket; resync once that is done.
       await waitFor(() => readies() >= readiesBefore + 2 && fake.subscriptions.size === 1, 'the WebSocket to reconnect')
+      const readsWhenReconnected = readsOf(1002)
       await resync()
 
-      await waitFor(() => readsOf(1002) > readsBefore + 2, 'Zone Two to be read again')
+      await waitFor(() => readsOf(1002) > readsWhenReconnected, 'Zone Two to be read again')
       expect(logged('info', 'Stopped polling Zone Two')).toBe(false)
     })
 
@@ -1041,16 +1042,18 @@ describe('platform against the fake Leviton server', () => {
       expect(writesTo(1002)).toHaveLength(0)
     })
 
-    it('starts normally, and keeps the accessory, when a cached serial is a number', async () => {
+    it('starts normally, and keeps the accessory with working handlers, when a cached serial is a number', async () => {
       await startPlatform()
       const uuid = accessoryNamed('Zone Two').UUID
       ;(accessoryNamed('Zone Two').context.device as { serial: unknown }).serial = 2
 
-      await restart()
+      const launching = restartWithoutWaiting()
+      expect(setListeners('Zone Two')).toBeGreaterThan(0)
+      await launching
 
       expect(names()).toEqual(['Zone One', 'Zone Two'])
       expect(accessoryNamed('Zone Two').UUID).toBe(uuid)
-      expect(logged('warn', 'Could not prepare Zone Two for HomeKit changes')).toBe(true)
+      expect(logged('warn', 'Could not prepare Zone Two for HomeKit changes')).toBe(false)
     })
   })
 

@@ -21,7 +21,7 @@ Control your **My Leviton Decora Smart** WiFi devices through Apple HomeKit usin
 
 ### Reliability
 - **Real-Time Updates** — Instant state sync via WebSocket
-- **Automatic State Sync** — Re-reads every device's state as a safety net, in one request per home: every 30 seconds while the live connection is down, every 2 minutes while it is up (also refreshes motion/occupancy)
+- **Automatic State Sync** — Re-reads every device's state as a safety net, in one request per home: every 30 seconds while the live connection is down or leaves a device out, every 2 minutes otherwise (also refreshes motion/occupancy)
 - **Automatic Retry** — Transient network and 5xx errors are retried with exponential backoff
 - **Self-Healing Startup** — Retries device discovery after a transient outage at boot, also when only part of your account loaded, instead of waiting for a restart
 - **Rate Limiting** — Prevents API throttling (300 requests/minute)
@@ -29,7 +29,7 @@ Control your **My Leviton Decora Smart** WiFi devices through Apple HomeKit usin
 - **Auto-Reconnect** — Automatically recovers from connection issues, then re-reads device state to catch changes made while disconnected
 - **Bounded Writes** — HomeKit commands finish within 8 seconds with the real result, with up to 5 attempts in that time, each waiting up to 2.5 seconds; Home never shows a change that Leviton didn't confirm
 - **Account Isolation** — Each configured account has its own circuit breaker, rate limiter, and cache
-- **No Stale State** — Home shows No Response, not an old state, until Leviton has reported a device after a restart, and again once Leviton has been out of reach for about 4 minutes. Rooms, scenes and automations stay as they are
+- **No Stale State** — Home shows No Response, not an old state, until Leviton has reported a device after a restart, and again once a device has had neither a live connection nor a working check for about 4 minutes. Rooms, scenes and automations stay as they are
 - **Token Auto-Refresh** — Refreshes tokens so you stay signed in
 - **Connectivity Sensor** *(optional)* — Exposes a HomeKit contact sensor that reports whether the plugin can reach the Leviton cloud, so you can alert or automate on outages
 - **Diagnostics** *(optional)* — Opt-in health/activity heartbeat, boot/shutdown snapshots, and degraded/recovered transitions logged to Homebridge (logs/JSON only, never in HomeKit)

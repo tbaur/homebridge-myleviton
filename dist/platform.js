@@ -142,6 +142,9 @@ const MAX_REACHABILITY_WINDOW_SEC = 240;
 // connectivity sensor reports the outage. Shorter intervals do not shorten it:
 // a burst of failures lasts minutes, and Home should not flicker through one.
 const STATE_WINDOW_SEC = 240;
+// With a long poll interval the window is two polls and this much more, so one
+// failed poll does not show while the next one waits for its answer.
+const POLL_ANSWER_MARGIN_SEC = 30;
 const CHANGE_SOURCE_LABELS = {
     atSwitch: 'At switch',
     switchCommand: 'Switch applied command',
@@ -195,19 +198,19 @@ const CONNECTIVITY_UUID_SEED = UUID_PREFIX + 'connectivity';
 const DEFAULT_CONNECTIVITY_NAME = 'Leviton Cloud';
 /** The only device fields the plugin reads back from a cached accessory. */
 const CACHED_DEVICE_FIELDS = ['id', 'name', 'serial', 'model', 'manufacturer', 'version'];
-const CACHED_DEVICE_FIELD_SET = new Set(CACHED_DEVICE_FIELDS);
 /**
  * The part of a Leviton device record kept in the Homebridge accessory cache.
  * The full record also carries the home's location, the switch's network
  * addresses and its Matter setup codes. The cache file ends up in backups and
- * bug reports, so nothing else is kept.
+ * bug reports, so nothing else is kept. A damaged cache can hold any type, and
+ * the plugin reads every field but the id as text, so only text is kept.
  */
 function cacheableDevice(device) {
     const kept = {};
     for (const field of CACHED_DEVICE_FIELDS) {
         const value = device[field];
-        if (value !== undefined) {
-            Object.assign(kept, { [field]: value });
+        if (typeof value === 'string' || typeof value === 'number') {
+            Object.assign(kept, { [field]: field === 'id' ? value : String(value) });
         }
     }
     // Only the fields Leviton sent are copied; one it left out stays absent, as before.
@@ -228,22 +231,18 @@ function upperCaseStrings(value) {
     }
     return value.filter((item) => typeof item === 'string').map(item => item.toUpperCase());
 }
+/**
+ * True for a change that the switch made itself, such as a paddle press or its
+ * timer: it gives a reason other than an applied command. Its echo of a command
+ * carries no reason or that one.
+ */
+function isSwitchOwnChange(report) {
+    return report.sender === 'switch' && report.changeReason !== undefined && report.changeReason !== CHANGE_REASON_COMMAND;
+}
 /** True when both lists hold the same devices, in any order. */
 function sameDeviceIds(one, other) {
     const ids = new Set(one.map(device => String(device.id)));
     return ids.size === new Set(other.map(device => String(device.id))).size && other.every(device => ids.has(String(device.id)));
-}
-/**
- * True for a failed discovery request that can work later: no answer, a server
- * error, too many requests or an answer that cannot be read. A 401 or 403 with
- * a session that just worked, or a 404, is Leviton's answer about that account
- * or residence, and stays the same.
- */
-function isWorthRetrying(error) {
-    if (!(error instanceof errors_1.LevitonError) || error.httpStatus === undefined) {
-        return true;
-    }
-    return error.httpStatus >= 500 || error.httpStatus === 429;
 }
 /** The file older versions saved device states to, in the Homebridge storage directory. */
 const LEGACY_STATE_FILE_NAME = '.homebridge-myleviton-state.json';
@@ -329,9 +328,9 @@ class LevitonDecoraSmartPlatform {
     signInFailure = null;
     signInRetryMs = SIGN_IN_RETRY_MIN_MS;
     signInRetryTimer = null;
-    // Devices (by id) and residences (`residence:<id>`) that Leviton refused even
-    // with a freshly issued token. A refusal for one of them does not start
-    // another sign-in.
+    // Devices (by id), and accounts and residences (such as `residence:<id>`),
+    // that Leviton refused even with a freshly issued token. A refusal for one of
+    // them does not start another sign-in.
     refusedResources = new Set();
     // True while startup (discovery) is running, so two timers cannot run it at once.
     isInitializing = false;
@@ -367,8 +366,9 @@ class LevitonDecoraSmartPlatform {
     discoveredStates = new Map();
     /**
      * When Leviton last reported each part of a device's state in this run, by
-     * device id. HomeKit reads a part that is not here, or that has become too
-     * old, as No Response (see {@link isStateCurrent}).
+     * device id. A status read or a confirmed write counts from when it was sent.
+     * HomeKit reads a part that is not here, or that has become too old, as No
+     * Response (see {@link isStateCurrent}).
      */
     stateReports = new Map();
     /** When a device was first missing from its residence's list, until something reports it again. */
@@ -440,8 +440,11 @@ class LevitonDecoraSmartPlatform {
     wsHasDisconnected = false;
     discoveryComplete = false;
     wsPushConnected = false;
+    // When the current WebSocket became ready; null while none is. Unlike
+    // wsPushConnected, it is null during a deliberate reconnect too.
+    pushReadyAt = null;
     lastRestReachabilityAt = null;
-    // When the WebSocket last received something, set when it disconnects.
+    // When the WebSocket last received something, set when it drops or is replaced.
     lastPushContactAt = null;
     constructor(homebridgeLog, config, api) {
         this.config = config;
@@ -806,12 +809,11 @@ class LevitonDecoraSmartPlatform {
         if (!isRetry) {
             this.setLoginResponse(loginResponse);
         }
-        const token = loginResponse.id;
         const personId = loginResponse.userId;
         logStep('Authentication successful');
         // Get residential permissions — iterate all accounts/residences and merge devices.
         logStep('Loading residence information...');
-        const permissions = await this.client.getResidentialPermissions(personId, token, debugLog);
+        const permissions = await this.withTokenRetry(token => this.client.getResidentialPermissions(personId, token, debugLog), `person:${personId}`);
         if (this.isAccountAccessRefused || !this.hasLoadedAccount) {
             this.isAccountAccessRefused = false;
             this.hasLoadedAccount = true;
@@ -849,12 +851,13 @@ class LevitonDecoraSmartPlatform {
             }
             // The account's number, not its id, which identifies the user.
             const accountName = `account ${this.logNumber('account', accountId)}`;
+            const accountResource = `account:${accountId}`;
             let account;
             try {
-                account = await this.client.getResidentialAccount(accountId, token, debugLog);
+                account = await this.withTokenRetry(token => this.client.getResidentialAccount(accountId, token, debugLog), accountResource);
             }
             catch (err) {
-                hasFailedRequest ||= isWorthRetrying(err);
+                hasFailedRequest ||= this.isWorthRetrying(err, accountResource);
                 incomplete.push(`residential ${accountName} did not load`);
                 warn(`Failed to load residential ${accountName}: ${(0, sanitizers_1.sanitizeError)(err)}`);
                 continue;
@@ -867,8 +870,9 @@ class LevitonDecoraSmartPlatform {
             if (account.primaryResidenceId) {
                 accountResidences.add(String(account.primaryResidenceId));
             }
+            const residencesResource = `residences:${accountId}`;
             try {
-                const residences = await this.client.getResidences(account.id, token, debugLog);
+                const residences = await this.withTokenRetry(token => this.client.getResidences(account.id, token, debugLog), residencesResource);
                 if (!Array.isArray(residences)) {
                     hasFailedRequest = true;
                     incomplete.push(`the residence list for ${accountName} was not a list`);
@@ -895,7 +899,7 @@ class LevitonDecoraSmartPlatform {
                 }
             }
             catch (err) {
-                hasFailedRequest ||= isWorthRetrying(err);
+                hasFailedRequest ||= this.isWorthRetrying(err, residencesResource);
                 incomplete.push(`the residence list for ${accountName} did not load`);
                 warn(`Could not list all residences for ${accountName}: ${(0, sanitizers_1.sanitizeError)(err)}`);
             }
@@ -916,9 +920,10 @@ class LevitonDecoraSmartPlatform {
         const listedResidenceIds = new Set();
         for (const rid of residenceIds) {
             const residenceName = `residence ${this.logNumber('residence', rid)}`;
+            const residenceResource = `residence:${rid}`;
             try {
                 const requestedAt = Date.now();
-                const residenceDevices = await this.client.getDevices(rid, token, debugLog);
+                const residenceDevices = await this.withTokenRetry(token => this.client.getDevices(rid, token, debugLog), residenceResource);
                 if (!Array.isArray(residenceDevices)) {
                     hasFailedRequest = true;
                     incomplete.push(`the device list for ${residenceName} was not a list`);
@@ -950,7 +955,7 @@ class LevitonDecoraSmartPlatform {
                 }
             }
             catch (err) {
-                hasFailedRequest ||= isWorthRetrying(err);
+                hasFailedRequest ||= this.isWorthRetrying(err, residenceResource);
                 incomplete.push(`the device list for ${residenceName} did not load`);
                 warn(`Failed to load devices for ${residenceName}: ${(0, sanitizers_1.sanitizeError)(err)}`);
             }
@@ -996,11 +1001,9 @@ class LevitonDecoraSmartPlatform {
         // Setup WebSocket for real-time updates. Close any socket left over from a
         // previous (failed) initialization attempt before creating a new one.
         if (this.webSocket) {
+            this.notePushInterrupted();
             this.webSocket.close();
             this.webSocket = null;
-            // Changes are not delivered between the two sockets, so the devices are
-            // read again once the new one is ready.
-            this.wsHasDisconnected = true;
         }
         // Homebridge may have shut down while discovery waited on Leviton; a
         // socket opened now would outlive it.
@@ -1009,7 +1012,9 @@ class LevitonDecoraSmartPlatform {
         }
         this.subscribedDevices = wsDevices;
         try {
-            this.webSocket = (0, websocket_1.createWebSocket)(loginResponse, wsDevices, this.handleWebSocketUpdate.bind(this), {
+            this.webSocket = (0, websocket_1.createWebSocket)(
+            // A refused token was replaced during discovery.
+            this.currentLoginResponse ?? loginResponse, wsDevices, this.handleWebSocketUpdate.bind(this), {
                 debug: (msg) => this.log.debug(msg),
                 info: (msg) => this.log.info(msg),
                 warn: (msg) => this.log.warn(msg),
@@ -1027,6 +1032,21 @@ class LevitonDecoraSmartPlatform {
             this.log.warn(`WebSocket unavailable: ${(0, sanitizers_1.sanitizeError)(err)}`);
         }
         return result;
+    }
+    /**
+     * True for a failed discovery request that can work later: no answer, a server
+     * error, too many requests or an answer that cannot be read. A 404, or a 401
+     * or 403 that a new token did not change, is Leviton's answer about that
+     * account or residence, and stays the same.
+     */
+    isWorthRetrying(error, resource) {
+        if (error instanceof errors_1.AuthenticationError) {
+            return !this.refusedResources.has(resource);
+        }
+        if (!(error instanceof errors_1.LevitonError) || error.httpStatus === undefined) {
+            return true;
+        }
+        return error.httpStatus >= 500 || error.httpStatus === 429;
     }
     /**
      * Records the latest known state of a device (from a WebSocket update or a
@@ -1055,19 +1075,16 @@ class LevitonDecoraSmartPlatform {
         const deviceId = String(payload.id);
         const receivedAt = Date.now();
         this.recordTrustedState(deviceId, payload);
-        this.runningWrites.get(deviceId)?.confirmIfShown?.(payload, receivedAt);
+        this.runningWrites.get(deviceId)?.onReport?.(payload, receivedAt);
         const source = this.classifyPush(deviceId, payload, receivedAt);
         const delivery = payload.lastUpdated === undefined ? undefined : receivedAt - payload.lastUpdated;
         const timing = delivery !== undefined && delivery >= 0 && delivery <= MAX_DELIVERY_MS
             ? `Delivery: ${delivery}ms`
             : undefined;
-        // The switch gives a reason other than an applied command for a change it
-        // made itself, such as a paddle press or its timer. Its echo of a command
-        // carries no reason or that one, so this report is a real change even
-        // right after a HomeKit write. The switch's reports after it describe the
-        // switch, not the write, until the next HomeKit write starts.
-        const switchOwnChange = payload.sender === 'switch' &&
-            payload.changeReason !== undefined && payload.changeReason !== CHANGE_REASON_COMMAND;
+        // A change the switch made itself is a real change even right after a
+        // HomeKit write. The switch's reports after it describe the switch, not the
+        // write, until the next HomeKit write starts.
+        const switchOwnChange = isSwitchOwnChange(payload);
         if (switchOwnChange) {
             this.switchActedSinceWrite.add(deviceId);
         }
@@ -1111,8 +1128,10 @@ class LevitonDecoraSmartPlatform {
     }
     /**
      * Applies a device state report (WebSocket push or status read) to HomeKit
+     *
+     * @param reportedAt When a status read was sent; a WebSocket update counts from now.
      */
-    applyDeviceUpdate(payload, origin) {
+    applyDeviceUpdate(payload, origin, reportedAt = Date.now()) {
         const accessory = this.accessories.find(acc => String(acc.context?.device?.id) === String(payload.id));
         if (!accessory) {
             this.log.debug(`No accessory found for device ID: ${payload.id}`);
@@ -1133,7 +1152,7 @@ class LevitonDecoraSmartPlatform {
             this.log.warn(`No service found for accessory: ${accessory.displayName}`);
             return;
         }
-        this.noteStateReport(id, payload);
+        this.noteStateReport(id, payload, reportedAt);
         // Get current state before updating
         const currentPower = primaryService.getCharacteristic(hap.Characteristic.On).value;
         const currentPowerState = currentPower ? POWER_ON : POWER_OFF;
@@ -1430,41 +1449,46 @@ class LevitonDecoraSmartPlatform {
      * subsequent restarts will see clean names and emit no warning.
      */
     configureAccessory(accessory) {
-        const trimmed = this.trimCachedContext(accessory);
-        const renamed = this.normalizeCachedAccessoryNames(accessory);
-        if (trimmed || renamed) {
-            try {
-                this.api.updatePlatformAccessories([accessory]);
-            }
-            catch (err) {
-                this.log.warn(`Failed to persist sanitized cache for ${accessory.displayName}: ${(0, sanitizers_1.sanitizeError)(err)}`);
-            }
-        }
-        this.log.debug(`Configuring cached accessory: ${accessory.displayName}`);
         this.accessories.push(accessory);
-        // Homebridge publishes cached accessories before startup finishes. Without
-        // handlers, HAP would answer a HomeKit read with the state from before the
-        // restart, and accept a write and send it nowhere.
         // Homebridge does not catch errors from configureAccessory, and one would
         // stop it from starting, so a cached accessory that cannot be read is logged.
         try {
+            const repaired = this.repairCachedContext(accessory);
+            this.log.debug(`Configuring cached accessory: ${accessory.displayName}`);
+            // Homebridge publishes cached accessories before startup finishes. Without
+            // handlers, HAP would answer a HomeKit read with the state from before the
+            // restart, and accept a write and send it nowhere.
             this.attachCachedReadHandlers(accessory);
             this.restoreConnectivitySensor(accessory);
             this.attachCachedWriteHandlers(accessory);
+            const renamed = this.normalizeCachedAccessoryNames(accessory);
+            if (repaired || renamed) {
+                this.persistCachedAccessory(accessory);
+            }
         }
         catch (err) {
             this.log.warn(`Could not prepare ${accessory.displayName} for HomeKit changes before startup finishes: ${(0, sanitizers_1.sanitizeError)(err)}`);
+        }
+    }
+    /** Rewrites the cache file after a repair. A failure only means it is repaired again at the next start. */
+    persistCachedAccessory(accessory) {
+        try {
+            this.api.updatePlatformAccessories([accessory]);
+        }
+        catch (err) {
+            this.log.warn(`Failed to persist sanitized cache for ${accessory.displayName}: ${(0, sanitizers_1.sanitizeError)(err)}`);
         }
     }
     /**
      * Attaches the read handlers to a cached accessory's existing services. Until
      * Leviton reports the device, Home shows No Response for it, not its state
      * from before the restart. That includes a run in which it never does: the
-     * settings are not valid, the password is rejected, or the device is gone.
+     * settings are not valid, the password is rejected, the device is gone, or
+     * the cache no longer says which device it is.
      */
     attachCachedReadHandlers(accessory) {
-        const device = accessory.context?.device;
-        if (!device?.id || (0, device_models_1.isStatelessControllerModel)(device.model)) {
+        const device = accessory.context.device;
+        if ((0, device_models_1.isStatelessControllerModel)(device?.model)) {
             return;
         }
         for (const serviceType of [hap.Service.Fan, hap.Service.Lightbulb, hap.Service.Switch, hap.Service.Outlet]) {
@@ -1504,17 +1528,20 @@ class LevitonDecoraSmartPlatform {
      * visibly). setupService replaces them once discovery has run.
      */
     attachCachedWriteHandlers(accessory) {
-        const device = accessory.context?.device;
-        if (!device?.id || (0, device_models_1.isStatelessControllerModel)(device.model)) {
+        const device = accessory.context.device;
+        if ((0, device_models_1.isStatelessControllerModel)(device?.model)) {
             return;
         }
         // An excluded device is removed by discovery; until then a write to it
         // fails instead of being sent (no handler at all would report success).
         // The config is not checked yet when it is invalid, so read it with care.
-        const excluded = this.isDeviceExcluded(device, upperCaseStrings(this.config?.excludedModels), upperCaseStrings(this.config?.excludedSerials));
+        const excluded = device !== undefined && this.isDeviceExcluded(device, upperCaseStrings(this.config?.excludedModels), upperCaseStrings(this.config?.excludedSerials));
         const refuse = (_value, callback) => {
-            callback(new Error(`${device.name} is excluded in the plugin settings`));
+            callback(new Error(excluded
+                ? `${accessory.displayName} is excluded in the plugin settings`
+                : `the Homebridge cache does not say which device ${accessory.displayName} is`));
         };
+        const target = excluded || !device?.id ? undefined : device;
         for (const serviceType of [hap.Service.Fan, hap.Service.Lightbulb, hap.Service.Switch, hap.Service.Outlet]) {
             const service = accessory.getService(serviceType);
             if (!service) {
@@ -1522,37 +1549,57 @@ class LevitonDecoraSmartPlatform {
             }
             const on = service.getCharacteristic(hap.Characteristic.On);
             on.removeAllListeners('set');
-            on.on('set', excluded ? refuse : this.createPowerSetter(device));
+            on.on('set', target ? this.createPowerSetter(target) : refuse);
             for (const level of [hap.Characteristic.Brightness, hap.Characteristic.RotationSpeed]) {
                 if (this.serviceHasCharacteristic(service, level)) {
                     const characteristic = service.getCharacteristic(level);
                     characteristic.removeAllListeners('set');
-                    characteristic.on('set', excluded ? refuse : this.createLevelSetter(device));
+                    characteristic.on('set', target ? this.createLevelSetter(target) : refuse);
                 }
             }
         }
     }
     /**
-     * Removes what older versions cached but the plugin never reads: the auth
-     * token, and every device field outside {@link CACHED_DEVICE_FIELDS}, such
-     * as the home's location and the switch's Matter setup codes.
+     * Makes a cached accessory's context safe to use. Homebridge hands back
+     * whatever its cache file holds, so what is damaged is dropped, and discovery
+     * fills it in again. It also removes what older versions cached but the plugin
+     * never reads: the auth token, and every device field outside
+     * {@link CACHED_DEVICE_FIELDS}, such as the home's location and the switch's
+     * Matter setup codes.
      *
      * @returns True when the context changed and the cache file needs rewriting
      */
-    trimCachedContext(accessory) {
-        const context = accessory.context;
-        if (!context || typeof context !== 'object') {
-            return false;
-        }
+    repairCachedContext(accessory) {
+        const saved = accessory.context;
         let changed = false;
+        if (!(0, validators_1.isRecord)(saved)) {
+            accessory.context = {};
+            changed = true;
+        }
+        const context = accessory.context;
         if ('token' in context) {
             delete context.token;
             changed = true;
         }
-        const device = context.device;
-        if (device && typeof device === 'object' && !Object.keys(device).every(key => CACHED_DEVICE_FIELD_SET.has(key))) {
-            context.device = cacheableDevice(device);
+        const { device } = context;
+        if ((0, validators_1.isRecord)(device)) {
+            const kept = cacheableDevice(device);
+            const keptFields = new Map(Object.entries(kept));
+            if (!Object.entries(device).every(([field, value]) => keptFields.get(field) === value)) {
+                context.device = kept;
+                changed = true;
+            }
+        }
+        else if ('device' in context) {
+            delete context.device;
             changed = true;
+        }
+        if (!context.device && !context.connectivity && accessory.UUID === hap.uuid.generate(CONNECTIVITY_UUID_SEED)) {
+            context.connectivity = true;
+            changed = true;
+        }
+        if (!context.device?.id && !context.connectivity) {
+            this.log.warn(`The Homebridge cache no longer says which device ${accessory.displayName} is: Home shows No Response for it until Leviton lists that device`);
         }
         return changed;
     }
@@ -1639,8 +1686,8 @@ class LevitonDecoraSmartPlatform {
         return duplicates.length;
     }
     /**
-     * Finds a cached accessory matching the given device by serial number
-     * Uses case-insensitive comparison for robustness
+     * Finds the cached accessory of a device: by serial number (in any case),
+     * then by device id, then by UUID.
      */
     findAccessoryByDevice(device, listedSerials = new Set()) {
         const deviceSerial = normalizeSerial(device.serial);
@@ -1654,10 +1701,17 @@ class LevitonDecoraSmartPlatform {
         // Leviton kept the device's id but changed its serial. Reuse the cached
         // accessory (and so its rooms and scenes) unless its own serial is still
         // listed for another device.
-        return this.accessories.find(acc => !acc.context?.connectivity
+        const byId = this.accessories.find(acc => !acc.context?.connectivity
             && acc.context?.device !== undefined
             && String(acc.context.device.id) === String(device.id)
             && !listedSerials.has(normalizeSerial(acc.context.device.serial)));
+        if (byId) {
+            return byId;
+        }
+        // The cache lost the accessory's serial. Its UUID was made from it, and a
+        // second accessory with that UUID would never reach HomeKit.
+        const uuid = hap.uuid.generate(UUID_PREFIX + device.serial);
+        return this.accessories.find(acc => acc.UUID === uuid && !normalizeSerial(acc.context?.device?.serial));
     }
     /**
      * Handles cached accessories whose device was not in this discovery.
@@ -1836,11 +1890,11 @@ class LevitonDecoraSmartPlatform {
             if (!readStatus) {
                 // A HomeKit write is newer than the list. It changes only power and level.
                 const { power: _power, brightness: _brightness, ...rest } = state;
-                this.noteStateReport(device.id, rest);
+                this.noteStateReport(device.id, rest, listed.requestedAt);
                 return { ...cached, ...rest };
             }
             const reported = { ...this.stateReports.get(String(device.id)) };
-            this.noteStateReport(device.id, state);
+            this.noteStateReport(device.id, state, listed.requestedAt);
             if (state.power !== undefined && this.isStaleStatus(device.id, listed.requestedAt, state) !== 'fresh') {
                 // A WebSocket update or confirmed write came after the list was
                 // requested: keep the list's level range, but not its power or level.
@@ -1860,10 +1914,11 @@ class LevitonDecoraSmartPlatform {
             return cached;
         }
         try {
+            const requestedAt = Date.now();
             const raw = await this.withTokenRetry(token => this.client.getDeviceStatus(device.id, token), String(device.id));
             this.noteDeviceRequestSucceeded();
             const state = this.stateFromRead(device, raw);
-            this.noteStateReport(device.id, state);
+            this.noteStateReport(device.id, state, requestedAt);
             return { ...cached, ...state };
         }
         catch (err) {
@@ -1882,40 +1937,59 @@ class LevitonDecoraSmartPlatform {
         }
         return state;
     }
-    /** Records which parts of a device's state were just reported, or confirmed by a HomeKit write. */
-    noteStateReport(deviceId, state) {
+    /**
+     * Records which parts of a device's state were reported, or confirmed by a
+     * HomeKit write, and when. A read that was sent before a newer report does not
+     * make that report older.
+     */
+    noteStateReport(deviceId, state, reportedAt = Date.now()) {
         const key = String(deviceId);
-        const now = Date.now();
-        this.stateReports.set(key, {
-            ...this.stateReports.get(key),
-            ...(state.power === undefined ? {} : { power: now }),
-            ...(state.brightness === undefined ? {} : { level: now }),
-            ...(state.occupancy === undefined && state.motion === undefined ? {} : { motion: now }),
-        });
+        const reports = this.stateReports.get(key) ?? {};
+        const note = (field) => {
+            reports[field] = Math.max(reports[field] ?? 0, reportedAt);
+        };
+        if (state.power !== undefined) {
+            note('power');
+        }
+        if (state.brightness !== undefined) {
+            note('level');
+        }
+        if (state.occupancy !== undefined || state.motion !== undefined) {
+            note('motion');
+        }
+        this.stateReports.set(key, reports);
         this.unlistedSince.delete(key);
     }
     /**
      * Forgets what a failed HomeKit write asked for: Leviton may have applied it,
      * so neither the old value nor the new one is known to be right until the
-     * device is read again.
+     * device is read again. That includes the power for every write, because a
+     * level sent without power turns the light on.
      */
     forgetStateReport(deviceId, state) {
         const reports = this.stateReports.get(deviceId);
-        if (state.power !== undefined) {
-            delete reports?.power;
-        }
+        delete reports?.power;
         if (state.brightness !== undefined) {
             delete reports?.level;
         }
     }
     /**
+     * True when the WebSocket would have delivered any change since a report: it
+     * is subscribed to the device, and it was ready before the report was asked
+     * for. It says nothing about any other device, or about the time before it.
+     */
+    isCoveredByPush(deviceId, reportedAt) {
+        return this.pushReadyAt !== null && reportedAt >= this.pushReadyAt
+            && this.subscribedDevices.some(device => String(device.id) === deviceId);
+    }
+    /**
      * True while HomeKit's value for one part of a device's state can be shown as
      * current. Leviton must have reported it in this run. After that it stays
-     * current while the WebSocket, which delivers every change, is connected, and
-     * for {@link stateWindowMs} after the last report or the last thing the
-     * WebSocket received. That window keeps a brief drop, a reconnect or a failed
-     * poll from showing No Response. A device that is no longer in its
-     * residence's list gets the same window from when it was first missing.
+     * current while the WebSocket covers it (see {@link isCoveredByPush}), and
+     * for {@link stateWindowMs} after the last report. That window keeps a brief
+     * drop, a reconnect or a failed poll from showing No Response. A device that
+     * is no longer in its residence's list gets the same window from when it was
+     * first missing.
      */
     isStateCurrent(deviceId, field) {
         const key = String(deviceId);
@@ -1927,11 +2001,11 @@ class LevitonDecoraSmartPlatform {
         if ((this.unlistedSince.get(key) ?? oldest) < oldest) {
             return false;
         }
-        return this.wsPushConnected || Math.max(reportedAt, this.lastPushContactAt ?? 0) >= oldest;
+        return this.isCoveredByPush(key, reportedAt) || reportedAt >= oldest;
     }
-    /** How long a reported state counts as current with no contact: never less than two polls while the WebSocket is down. */
+    /** How long a reported state counts as current with no contact: always long enough for two polls, so one can fail. */
     stateWindowMs() {
-        return Math.max(this.disconnectedPollSeconds() * 2, STATE_WINDOW_SEC) * 1000;
+        return Math.max(this.disconnectedPollSeconds() * 2 + POLL_ANSWER_MARGIN_SEC, STATE_WINDOW_SEC) * 1000;
     }
     /**
      * Answers HomeKit's reads of a characteristic from memory: with its value, or
@@ -1941,11 +2015,11 @@ class LevitonDecoraSmartPlatform {
     answerReads(characteristic, device, field) {
         characteristic.removeAllListeners('get');
         characteristic.on('get', callback => {
-            if (this.isStateCurrent(device.id, field)) {
+            if (device?.id && this.isStateCurrent(device.id, field)) {
                 callback(null, characteristic.value);
             }
             else {
-                callback(new Error(`The current state of ${device.name} is not known`));
+                callback(new Error(`The current state of ${device?.name ?? 'this accessory'} is not known`));
             }
         });
     }
@@ -2247,9 +2321,21 @@ class LevitonDecoraSmartPlatform {
         let sentAt;
         let confirmedByReport = false;
         const echoed = {};
+        // What the switch reported from its own first change after the request was
+        // last sent, such as a paddle press. It is newer than the write.
+        let changedAtSwitch;
         const confirmed = new Promise(resolve => {
-            running.confirmIfShown = (report, reportedAt) => {
-                if (mayEchoEarlierWrite || sentAt === undefined || reportedAt < sentAt) {
+            running.onReport = (report, reportedAt) => {
+                if (sentAt === undefined || reportedAt < sentAt) {
+                    return;
+                }
+                if (changedAtSwitch || isSwitchOwnChange(report)) {
+                    changedAtSwitch = {
+                        power: report.power ?? changedAtSwitch?.power,
+                        brightness: report.brightness ?? changedAtSwitch?.brightness,
+                    };
+                }
+                if (mayEchoEarlierWrite) {
                     return;
                 }
                 if (report.sender !== 'cloud' || report.hasClientId !== true) {
@@ -2278,6 +2364,7 @@ class LevitonDecoraSmartPlatform {
                     maxAttempts: WRITE_MAX_ATTEMPTS,
                     onAttempt: () => {
                         attempts++;
+                        changedAtSwitch = undefined;
                     },
                 });
             }, key)), controller => {
@@ -2291,12 +2378,14 @@ class LevitonDecoraSmartPlatform {
                 this.noteDeviceRequestSucceeded();
             }
             // Leviton confirmed it, so a status read that disagrees soon after is stale.
-            // A level sent without power turns the light on.
+            // A level sent without power turns the light on. A later change at the
+            // switch wins over both.
+            const writtenPower = state.power ?? (state.brightness !== undefined && state.brightness > 0 ? POWER_ON : undefined);
             this.recordTrustedState(String(device.id), {
-                ...state,
-                power: state.power ?? (state.brightness !== undefined && state.brightness > 0 ? POWER_ON : undefined),
+                power: changedAtSwitch?.power ?? writtenPower,
+                brightness: changedAtSwitch?.brightness ?? state.brightness,
             });
-            this.noteStateReport(key, state);
+            this.noteStateReport(key, state, sentAt);
             this.failedWriteTargets.delete(key);
             // Which of Leviton's replies came first is only worth showing when a
             // request had to be sent again: then it says whether one was answered,
@@ -2319,6 +2408,10 @@ class LevitonDecoraSmartPlatform {
                 this.log.debug(`${device.name}: ${label} (HomeKit) ended on Leviton's WebSocket update: request cancelled`);
             }
             answer();
+            // HAP stored the requested value just now, over what the switch reported.
+            if (changedAtSwitch) {
+                this.applyDeviceUpdate({ id: String(device.id), ...changedAtSwitch }, { source: 'atSwitch' });
+            }
         }
         catch (err) {
             // A newer command for this device already started (or this abort was it).
@@ -2344,7 +2437,7 @@ class LevitonDecoraSmartPlatform {
             this.scheduleWriteFailureRecheck(device);
         }
         finally {
-            running.confirmIfShown = undefined;
+            running.onReport = undefined;
             this.lastWriteActivity.set(key, Date.now());
             if (writeController && this.activeWriteAbort.get(key) === writeController) {
                 this.activeWriteAbort.delete(key);
@@ -2591,7 +2684,8 @@ class LevitonDecoraSmartPlatform {
      * Runs `operation` with the current token. If Leviton refuses it, signs in
      * again once and retries, unless a newer token is already in use (then that
      * one is used) or `resource` was refused even with a fresh token before.
-     * `resource` names what was asked for: a device id, or `residence:<id>`.
+     * `resource` names what was asked for: a device id, or an id with its kind,
+     * such as `residence:<id>` (see {@link describeResource}).
      */
     async withTokenRetry(operation, resource) {
         const token = await this.ensureValidToken();
@@ -2635,6 +2729,12 @@ class LevitonDecoraSmartPlatform {
     describeResource(resource) {
         if (resource.startsWith('person:')) {
             return 'the list of residences';
+        }
+        if (resource.startsWith('account:')) {
+            return `account ${this.logNumber('account', resource.slice('account:'.length))}`;
+        }
+        if (resource.startsWith('residences:')) {
+            return `the residence list for account ${this.logNumber('account', resource.slice('residences:'.length))}`;
         }
         if (resource.startsWith('residence:')) {
             return `residence ${this.logNumber('residence', resource.slice('residence:'.length))}`;
@@ -2824,6 +2924,7 @@ class LevitonDecoraSmartPlatform {
             this.setLoginResponse(loginResponse);
             // Update WebSocket with new login response and force reconnect so stale auth is not reused.
             if (this.webSocket) {
+                this.notePushInterrupted();
                 this.webSocket.updateLoginResponse(loginResponse);
                 this.webSocket.forceReconnect();
             }
@@ -2853,18 +2954,25 @@ class LevitonDecoraSmartPlatform {
         const interval = this.disconnectedPollSeconds() * 1000;
         this.pollingInterval = setInterval(() => {
             const isRecent = Date.now() - this.lastPollCycleStartedAt < this.connectedPollSeconds() * 1000 - 1000;
-            if (this.wsPushConnected && isRecent && !this.hasUnknownState()) {
+            if (this.wsPushConnected && isRecent && !this.hasUncoveredState()) {
                 return;
             }
             void this.runPollCycle('interval');
         }, interval);
     }
     /**
-     * True when a poll could end No Response for a device, for example after a
-     * reconnect whose first poll failed. It should not wait for the long interval.
+     * True when a device needs a poll although the WebSocket is connected: it is
+     * not subscribed to the device, or the device was not read since it became
+     * ready, for example because the first poll after a reconnect failed. Such a
+     * device is polled as if the WebSocket were down, before its state gets too old.
      */
-    hasUnknownState() {
-        return this.pollTargets().some(device => !this.unlistedSince.has(String(device.id)) && !this.isStateCurrent(device.id, 'power'));
+    hasUncoveredState() {
+        return this.pollTargets().some(device => {
+            const key = String(device.id);
+            const reports = this.stateReports.get(key);
+            return !this.unlistedSince.has(key)
+                && (reports?.power === undefined || Object.values(reports).some(reportedAt => !this.isCoveredByPush(key, reportedAt)));
+        });
     }
     /** Poll interval while the WebSocket is down, in seconds. */
     disconnectedPollSeconds() {
@@ -2943,7 +3051,7 @@ class LevitonDecoraSmartPlatform {
                 && (failedTarget.brightness === undefined || state.brightness === failedTarget.brightness);
             if (matches) {
                 this.recordTrustedState(String(device.id), state);
-                this.applyDeviceUpdate({ id: device.id, power: state.power, brightness: state.brightness, occupancy: state.occupancy, motion: state.motion }, { source: 'pluginPoll' });
+                this.applyDeviceUpdate({ id: device.id, power: state.power, brightness: state.brightness, occupancy: state.occupancy, motion: state.motion }, { source: 'pluginPoll' }, requestedAt);
                 return;
             }
         }
@@ -2963,7 +3071,7 @@ class LevitonDecoraSmartPlatform {
             brightness: state.brightness,
             occupancy: state.occupancy,
             motion: state.motion,
-        }, { source: 'pluginPoll' });
+        }, { source: 'pluginPoll' }, requestedAt);
     }
     /**
      * True when a status read should not override the latest WebSocket update for
@@ -3352,14 +3460,17 @@ class LevitonDecoraSmartPlatform {
      * and counts reconnections (a recovery after a prior disconnect) for diagnostics.
      */
     handleWsConnectionChange(connected) {
-        if (connected && !this.wsPushConnected) {
-            this.forgetOutdatedReports();
+        if (connected) {
+            this.pushReadyAt = Date.now();
         }
-        else if (!connected && this.wsPushConnected) {
-            this.lastPushContactAt = this.webSocket?.getStatus().lastInboundAt ?? Date.now();
+        else {
+            this.notePushInterrupted();
         }
         if (connected && this.wsHasDisconnected) {
-            this.diagnostics.wsReconnect();
+            // Not for a deliberate reconnect, which is no recovery from a drop.
+            if (!this.wsPushConnected) {
+                this.diagnostics.wsReconnect();
+            }
             this.wsHasDisconnected = false;
             // Changes made while the socket was down were never pushed; resync now
             // instead of waiting up to a full poll interval.
@@ -3368,25 +3479,31 @@ class LevitonDecoraSmartPlatform {
                 void this.runPollCycle('reconnect');
             }
         }
-        else if (!connected) {
-            this.wsHasDisconnected = true;
-        }
         this.wsPushConnected = connected;
         this.recomputeCloudConnectivity();
     }
     /**
-     * Drops reports that are too old when the WebSocket connects. It delivers only
-     * the changes from now on, so it does not make them current again: the poll
-     * that follows a reconnect does.
+     * The WebSocket dropped, or is about to be replaced (a new token, other
+     * devices). What it covered was right until the last thing it received, so
+     * those reports count from then. The changes until a new one is ready are not
+     * delivered, so every device is read again once it is.
      */
-    forgetOutdatedReports() {
+    notePushInterrupted() {
+        this.wsHasDisconnected = true;
+        if (this.pushReadyAt === null) {
+            return;
+        }
+        const lastContactAt = this.webSocket?.getStatus().lastInboundAt ?? Date.now();
+        this.lastPushContactAt = lastContactAt;
         for (const [deviceId, reports] of this.stateReports) {
             for (const field of ['power', 'level', 'motion']) {
-                if (!this.isStateCurrent(deviceId, field)) {
-                    delete reports[field];
+                const reportedAt = reports[field];
+                if (reportedAt !== undefined && this.isCoveredByPush(deviceId, reportedAt)) {
+                    reports[field] = Math.max(reportedAt, lastContactAt);
                 }
             }
         }
+        this.pushReadyAt = null;
     }
     /**
      * Diagnostics heartbeat interval in milliseconds (0 when disabled).

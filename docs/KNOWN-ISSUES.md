@@ -33,7 +33,7 @@ This is a **server-side** limitation. The plugin cannot prevent Leviton from ret
 - **REST:** automatic retry for transient network/5xx errors; polling every 30s (default) as a safety net when push is down
 - **Startup:** discovery retries after transient boot-time outages, also when only part of the account loaded, instead of waiting for a restart
 
-If devices stay responsive in Home and reconnect lines appear after errors, you are seeing normal self-healing behavior. When neither the WebSocket nor a status read gets through for about 4 minutes, Home shows No Response instead of an old state. It ends by itself when the devices can be read again.
+If devices stay responsive in Home and reconnect lines appear after errors, you are seeing normal self-healing behavior. When neither the WebSocket nor a status read covers a device for about 4 minutes, Home shows No Response instead of an old state. It ends by itself when the devices can be read again.
 
 ---
 
@@ -68,7 +68,7 @@ The `ws` library surfaces the failed handshake as an `error` event; the plugin l
 3. After **10** quick attempts, continues retrying every **60s** indefinitely (long-tail retry)
 4. Keeps **REST polling** (default every **30s**) so HomeKit state stays current while push reconnects
 5. Re-reads every device as soon as the WebSocket reconnects, so changes made during the drop show up within seconds instead of at the next poll
-6. Does not report the cloud as offline for the deliberate reconnect after a token refresh
+6. Does not report the cloud as offline for the deliberate reconnect after a token refresh, and re-reads every device after it too
 
 ### When to ignore it
 
@@ -204,7 +204,7 @@ The log numbers your residences in the order that Leviton lists them; it never s
 
 ### What the plugin does
 
-- Keeps the state in Home on a poll failure (does not push stale/fallback values), and does not fall back to reading each device on its own while a list fails. Home shows No Response only when the WebSocket is down too and no read has worked for about 4 minutes
+- Keeps the state in Home on a poll failure (does not push stale/fallback values), and does not fall back to reading each device on its own while a list fails. Home shows No Response only for a device that the WebSocket does not cover and that no read has reached for about 4 minutes (see [When Home Shows No Response](README-DETAILED.md#when-home-shows-no-response))
 - Retries transient errors automatically (network, timeout, 5xx)
 - Next poll cycle usually succeeds; health stays **healthy** unless error rate crosses thresholds (see [README-DETAILED.md](README-DETAILED.md#diagnostics))
 

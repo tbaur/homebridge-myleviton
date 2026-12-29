@@ -113,11 +113,12 @@ createPowerSetter(device)
 createLevelSetter(device)
 answerReads(characteristic, device, field)  // The value, or No Response when it is not current
 isStateCurrent(deviceId, field)   // Whether Leviton reported it in this run and recently enough
+isCoveredByPush(deviceId, reportedAt) // Whether the WebSocket would have delivered any change since
 
 // Real-time Updates
 handleWebSocketUpdate(payload)    // WebSocket update handler
 classifyPush(deviceId, payload, receivedAt) // Source label for a WebSocket update
-applyDeviceUpdate(payload, origin) // Apply a push or status read and log its source
+applyDeviceUpdate(payload, origin, reportedAt) // Apply a push or status read and log its source
 isStaleStatus(deviceId, requestedAt, status) // Drop a status read older than the last push
 ```
 

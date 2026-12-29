@@ -2944,8 +2944,10 @@ describeWithSqlite('PagerDuty signals', () => {
 
       // The startup retry signs in fine and is refused again. The signal is not
       // turned off and back on in between (that would resolve and re-open the page).
+      // The first startup signs in twice: the second token shows that the first
+      // one was not the problem. The retry does not check that again.
       await jest.advanceTimersByTimeAsync(15_000)
-      expect(mocks.mockClient.login).toHaveBeenCalledTimes(2)
+      expect(mocks.mockClient.login).toHaveBeenCalledTimes(3)
       expect(readActive()['auth-failed']).toBe(1)
       expect(writtenAt()).toBe(before)
 
@@ -3746,7 +3748,8 @@ describe('Write budget, failed-write re-read, and reconnect resync', () => {
       expect(polls()).toBe(3)
     })
 
-    it('polls every 2 minutes while the WebSocket is connected', async () => {
+    it('polls every 2 minutes while the WebSocket is connected and subscribed to every device', async () => {
+      ;(internals as unknown as { subscribedDevices: Array<typeof device> }).subscribedDevices = [device]
       internals.handleWsConnectionChange(true)
       await tick(30)
       expect(polls()).toBe(1)
@@ -3756,6 +3759,13 @@ describe('Write budget, failed-write re-read, and reconnect resync', () => {
 
       await tick(30)
       expect(polls()).toBe(2)
+    })
+
+    it('polls every 30s while the WebSocket is not subscribed to a device', async () => {
+      internals.handleWsConnectionChange(true)
+      await tick(90)
+
+      expect(polls()).toBe(3)
     })
 
     it('goes back to 30s polls as soon as the WebSocket drops', async () => {
@@ -4020,6 +4030,17 @@ describe('Write budget, failed-write re-read, and reconnect resync', () => {
     await jest.advanceTimersByTimeAsync(0)
 
     expect(mocks.mockClient.getDeviceStatus).toHaveBeenCalledWith(device.id, 'test-token')
+  })
+
+  it('polls immediately after a deliberate reconnect too, and does not count it as a drop', async () => {
+    const counted = internals as unknown as { notePushInterrupted: () => void; diagnostics: { wsReconnects: number } }
+    internals.handleWsConnectionChange(true)
+    counted.notePushInterrupted()
+    internals.handleWsConnectionChange(true)
+    await jest.advanceTimersByTimeAsync(0)
+
+    expect(mocks.mockClient.getDeviceStatus).toHaveBeenCalledTimes(1)
+    expect(counted.diagnostics.wsReconnects).toBe(0)
   })
 
   it('queues one resync when a reconnect lands during a running poll', async () => {

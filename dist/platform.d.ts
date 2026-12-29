@@ -54,8 +54,9 @@ export declare class LevitonDecoraSmartPlatform {
     private readonly discoveredStates;
     /**
      * When Leviton last reported each part of a device's state in this run, by
-     * device id. HomeKit reads a part that is not here, or that has become too
-     * old, as No Response (see {@link isStateCurrent}).
+     * device id. A status read or a confirmed write counts from when it was sent.
+     * HomeKit reads a part that is not here, or that has become too old, as No
+     * Response (see {@link isStateCurrent}).
      */
     private readonly stateReports;
     /** When a device was first missing from its residence's list, until something reports it again. */
@@ -100,6 +101,7 @@ export declare class LevitonDecoraSmartPlatform {
     private wsHasDisconnected;
     private discoveryComplete;
     private wsPushConnected;
+    private pushReadyAt;
     private lastRestReachabilityAt;
     private lastPushContactAt;
     constructor(homebridgeLog: (msg: string) => void, config: LevitonConfig, api: HomebridgeAPI);
@@ -153,6 +155,13 @@ export declare class LevitonDecoraSmartPlatform {
      */
     private discoverDevices;
     /**
+     * True for a failed discovery request that can work later: no answer, a server
+     * error, too many requests or an answer that cannot be read. A 404, or a 401
+     * or 403 that a new token did not change, is Leviton's answer about that
+     * account or residence, and stays the same.
+     */
+    private isWorthRetrying;
+    /**
      * Records the latest known state of a device (from a WebSocket update or a
      * confirmed HomeKit write). For {@link PUSH_TRUST_WINDOW_MS} afterwards, a
      * status read that disagrees with it is treated as stale.
@@ -173,6 +182,8 @@ export declare class LevitonDecoraSmartPlatform {
     private describeChange;
     /**
      * Applies a device state report (WebSocket push or status read) to HomeKit
+     *
+     * @param reportedAt When a status read was sent; a WebSocket update counts from now.
      */
     private applyDeviceUpdate;
     /**
@@ -254,11 +265,14 @@ export declare class LevitonDecoraSmartPlatform {
      * subsequent restarts will see clean names and emit no warning.
      */
     configureAccessory(accessory: PlatformAccessory): void;
+    /** Rewrites the cache file after a repair. A failure only means it is repaired again at the next start. */
+    private persistCachedAccessory;
     /**
      * Attaches the read handlers to a cached accessory's existing services. Until
      * Leviton reports the device, Home shows No Response for it, not its state
      * from before the restart. That includes a run in which it never does: the
-     * settings are not valid, the password is rejected, or the device is gone.
+     * settings are not valid, the password is rejected, the device is gone, or
+     * the cache no longer says which device it is.
      */
     private attachCachedReadHandlers;
     /**
@@ -274,13 +288,16 @@ export declare class LevitonDecoraSmartPlatform {
      */
     private attachCachedWriteHandlers;
     /**
-     * Removes what older versions cached but the plugin never reads: the auth
-     * token, and every device field outside {@link CACHED_DEVICE_FIELDS}, such
-     * as the home's location and the switch's Matter setup codes.
+     * Makes a cached accessory's context safe to use. Homebridge hands back
+     * whatever its cache file holds, so what is damaged is dropped, and discovery
+     * fills it in again. It also removes what older versions cached but the plugin
+     * never reads: the auth token, and every device field outside
+     * {@link CACHED_DEVICE_FIELDS}, such as the home's location and the switch's
+     * Matter setup codes.
      *
      * @returns True when the context changed and the cache file needs rewriting
      */
-    private trimCachedContext;
+    private repairCachedContext;
     /**
      * Sanitizes every name surface on a cached accessory, so the cache file the
      * caller then rewrites loads HAP-valid values on the next restart.
@@ -307,8 +324,8 @@ export declare class LevitonDecoraSmartPlatform {
      */
     private deduplicateAccessories;
     /**
-     * Finds a cached accessory matching the given device by serial number
-     * Uses case-insensitive comparison for robustness
+     * Finds the cached accessory of a device: by serial number (in any case),
+     * then by device id, then by UUID.
      */
     private findAccessoryByDevice;
     /**
@@ -350,25 +367,36 @@ export declare class LevitonDecoraSmartPlatform {
     private getStatus;
     /** The valid parts of a Leviton record. Logs a power that is missing or not valid. */
     private stateFromRead;
-    /** Records which parts of a device's state were just reported, or confirmed by a HomeKit write. */
+    /**
+     * Records which parts of a device's state were reported, or confirmed by a
+     * HomeKit write, and when. A read that was sent before a newer report does not
+     * make that report older.
+     */
     private noteStateReport;
     /**
      * Forgets what a failed HomeKit write asked for: Leviton may have applied it,
      * so neither the old value nor the new one is known to be right until the
-     * device is read again.
+     * device is read again. That includes the power for every write, because a
+     * level sent without power turns the light on.
      */
     private forgetStateReport;
     /**
+     * True when the WebSocket would have delivered any change since a report: it
+     * is subscribed to the device, and it was ready before the report was asked
+     * for. It says nothing about any other device, or about the time before it.
+     */
+    private isCoveredByPush;
+    /**
      * True while HomeKit's value for one part of a device's state can be shown as
      * current. Leviton must have reported it in this run. After that it stays
-     * current while the WebSocket, which delivers every change, is connected, and
-     * for {@link stateWindowMs} after the last report or the last thing the
-     * WebSocket received. That window keeps a brief drop, a reconnect or a failed
-     * poll from showing No Response. A device that is no longer in its
-     * residence's list gets the same window from when it was first missing.
+     * current while the WebSocket covers it (see {@link isCoveredByPush}), and
+     * for {@link stateWindowMs} after the last report. That window keeps a brief
+     * drop, a reconnect or a failed poll from showing No Response. A device that
+     * is no longer in its residence's list gets the same window from when it was
+     * first missing.
      */
     private isStateCurrent;
-    /** How long a reported state counts as current with no contact: never less than two polls while the WebSocket is down. */
+    /** How long a reported state counts as current with no contact: always long enough for two polls, so one can fail. */
     private stateWindowMs;
     /**
      * Answers HomeKit's reads of a characteristic from memory: with its value, or
@@ -491,7 +519,8 @@ export declare class LevitonDecoraSmartPlatform {
      * Runs `operation` with the current token. If Leviton refuses it, signs in
      * again once and retries, unless a newer token is already in use (then that
      * one is used) or `resource` was refused even with a fresh token before.
-     * `resource` names what was asked for: a device id, or `residence:<id>`.
+     * `resource` names what was asked for: a device id, or an id with its kind,
+     * such as `residence:<id>` (see {@link describeResource}).
      */
     private withTokenRetry;
     /** What a refused `resource` was, for the log, without the ids that identify the user. */
@@ -532,10 +561,12 @@ export declare class LevitonDecoraSmartPlatform {
      */
     private startPolling;
     /**
-     * True when a poll could end No Response for a device, for example after a
-     * reconnect whose first poll failed. It should not wait for the long interval.
+     * True when a device needs a poll although the WebSocket is connected: it is
+     * not subscribed to the device, or the device was not read since it became
+     * ready, for example because the first poll after a reconnect failed. Such a
+     * device is polled as if the WebSocket were down, before its state gets too old.
      */
-    private hasUnknownState;
+    private hasUncoveredState;
     /** Poll interval while the WebSocket is down, in seconds. */
     private disconnectedPollSeconds;
     /** Poll interval while the WebSocket is connected, in seconds. Never shorter than the disconnected interval. */
@@ -648,11 +679,12 @@ export declare class LevitonDecoraSmartPlatform {
      */
     private handleWsConnectionChange;
     /**
-     * Drops reports that are too old when the WebSocket connects. It delivers only
-     * the changes from now on, so it does not make them current again: the poll
-     * that follows a reconnect does.
+     * The WebSocket dropped, or is about to be replaced (a new token, other
+     * devices). What it covered was right until the last thing it received, so
+     * those reports count from then. The changes until a new one is ready are not
+     * delivered, so every device is read again once it is.
      */
-    private forgetOutdatedReports;
+    private notePushInterrupted;
     /**
      * Diagnostics heartbeat interval in milliseconds (0 when disabled).
      */
