@@ -370,7 +370,7 @@ describe('LevitonDecoraSmartPlatform', () => {
 
     it('should sanitize cached accessory names before launch validation', () => {
       const platform = new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
-      const device = { id: 'dev-1', name: 'Primary Bedroom Sconce #1', model: 'DW6HD', serial: 'ABC123' }
+      const device = { id: 'dev-1', name: 'Zone One Sconce #1', model: 'DW6HD', serial: 'ABC123' }
       const accessory = mockAccessory(device)
       const infoService = mockService()
       const lightService = mockService()
@@ -387,9 +387,9 @@ describe('LevitonDecoraSmartPlatform', () => {
 
       platform.configureAccessory(accessory)
 
-      expect(accessory.displayName).toBe('Primary Bedroom Sconce 1')
-      expect(infoService.setCharacteristic).toHaveBeenCalledWith('Name', 'Primary Bedroom Sconce 1')
-      expect(lightService.setCharacteristic).toHaveBeenCalledWith('Name', 'Primary Bedroom Sconce 1')
+      expect(accessory.displayName).toBe('Zone One Sconce 1')
+      expect(infoService.setCharacteristic).toHaveBeenCalledWith('Name', 'Zone One Sconce 1')
+      expect(lightService.setCharacteristic).toHaveBeenCalledWith('Name', 'Zone One Sconce 1')
     })
 
     it('should persist sanitized cache via updatePlatformAccessories synchronously', () => {
@@ -398,19 +398,19 @@ describe('LevitonDecoraSmartPlatform', () => {
       // on subsequent restarts is to flush a sanitized cache file synchronously
       // from configureAccessory before initialize() runs.
       const platform = new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
-      const device = { id: 'dev-1', name: 'Primary Bedroom Sconce #1', model: 'DW6HD', serial: 'ABC123' }
+      const device = { id: 'dev-1', name: 'Zone One Sconce #1', model: 'DW6HD', serial: 'ABC123' }
       const accessory = mockAccessory(device)
 
       platform.configureAccessory(accessory)
 
       expect(mockAPI.updatePlatformAccessories).toHaveBeenCalledWith([accessory])
-      expect(accessory.context.device?.name).toBe('Primary Bedroom Sconce 1')
+      expect(accessory.context.device?.name).toBe('Zone One Sconce 1')
     })
 
     it('should sanitize cached displayName even when context.device.name is missing', () => {
       const platform = new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
       const accessory = {
-        displayName: 'Primary Bedroom Sconce #1',
+        displayName: 'Zone One Sconce #1',
         UUID: 'myleviton-orphan',
         context: {},
         getService: jest.fn().mockReturnValue(mockService()),
@@ -422,24 +422,24 @@ describe('LevitonDecoraSmartPlatform', () => {
 
       platform.configureAccessory(accessory as unknown as ReturnType<typeof mockAccessory>)
 
-      expect(accessory.displayName).toBe('Primary Bedroom Sconce 1')
+      expect(accessory.displayName).toBe('Zone One Sconce 1')
       expect(mockAPI.updatePlatformAccessories).toHaveBeenCalledWith([accessory])
     })
 
     it('should not persist when cached name is already HAP-valid', () => {
       const platform = new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
-      const device = { id: 'dev-1', name: 'Primary Bedroom Sconce 1', model: 'DW6HD', serial: 'ABC123' }
+      const device = { id: 'dev-1', name: 'Zone One Sconce 1', model: 'DW6HD', serial: 'ABC123' }
       const accessory = mockAccessory(device)
 
       platform.configureAccessory(accessory)
 
-      expect(accessory.displayName).toBe('Primary Bedroom Sconce 1')
+      expect(accessory.displayName).toBe('Zone One Sconce 1')
       expect(mockAPI.updatePlatformAccessories).not.toHaveBeenCalled()
     })
 
     it('should rename through accessory.updateDisplayName', () => {
       const platform = new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
-      const device = { id: 'dev-1', name: 'Primary Bedroom Sconce #1', model: 'DW6HD', serial: 'ABC123' }
+      const device = { id: 'dev-1', name: 'Zone One Sconce #1', model: 'DW6HD', serial: 'ABC123' }
       const updateDisplayName = jest.fn(function (this: { displayName: string }, value: string) {
         this.displayName = value
       })
@@ -450,8 +450,8 @@ describe('LevitonDecoraSmartPlatform', () => {
 
       platform.configureAccessory(accessory)
 
-      expect(updateDisplayName).toHaveBeenCalledWith('Primary Bedroom Sconce 1')
-      expect(accessory.displayName).toBe('Primary Bedroom Sconce 1')
+      expect(updateDisplayName).toHaveBeenCalledWith('Zone One Sconce 1')
+      expect(accessory.displayName).toBe('Zone One Sconce 1')
     })
 
     it('should sanitize service.displayName so cache deserialize stays silent', () => {
@@ -461,26 +461,26 @@ describe('LevitonDecoraSmartPlatform', () => {
       // Cleaning the accessory's displayName alone leaves bad service.displayName
       // values in the cache, so the warning re-fires every restart.
       const platform = new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
-      const device = { id: 'dev-1', name: 'Primary Bedroom Sconce #1', model: 'DW6HD', serial: 'ABC123' }
-      const lightService = mockService('Primary Bedroom Sconce #1')
+      const device = { id: 'dev-1', name: 'Zone One Sconce #1', model: 'DW6HD', serial: 'ABC123' }
+      const lightService = mockService('Zone One Sconce #1')
       const accessory = mockAccessory(device, [lightService])
 
       platform.configureAccessory(accessory)
 
-      expect(lightService.displayName).toBe('Primary Bedroom Sconce 1')
-      expect(lightService.setCharacteristic).toHaveBeenCalledWith('Name', 'Primary Bedroom Sconce 1')
+      expect(lightService.displayName).toBe('Zone One Sconce 1')
+      expect(lightService.setCharacteristic).toHaveBeenCalledWith('Name', 'Zone One Sconce 1')
       expect(mockAPI.updatePlatformAccessories).toHaveBeenCalledWith([accessory])
     })
 
     it('should leave HAP-valid service displayNames alone', () => {
       const platform = new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
-      const device = { id: 'dev-1', name: 'Primary Bedroom Sconce 1', model: 'DW6HD', serial: 'ABC123' }
-      const cleanService = mockService('Primary Bedroom Sconce 1')
+      const device = { id: 'dev-1', name: 'Zone One Sconce 1', model: 'DW6HD', serial: 'ABC123' }
+      const cleanService = mockService('Zone One Sconce 1')
       const accessory = mockAccessory(device, [cleanService])
 
       platform.configureAccessory(accessory)
 
-      expect(cleanService.displayName).toBe('Primary Bedroom Sconce 1')
+      expect(cleanService.displayName).toBe('Zone One Sconce 1')
       expect(mockAPI.updatePlatformAccessories).not.toHaveBeenCalled()
     })
 
@@ -530,14 +530,14 @@ describe('LevitonDecoraSmartPlatform', () => {
       // Accessory.displayName is already clean but a service still has '#'.
       // The cache must still be flushed so the next deserialize is silent.
       const platform = new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
-      const device = { id: 'dev-1', name: 'Primary Bedroom Sconce 1', model: 'DW6HD', serial: 'ABC123' }
-      const lightService = mockService('Primary Bedroom Sconce #1')
+      const device = { id: 'dev-1', name: 'Zone One Sconce 1', model: 'DW6HD', serial: 'ABC123' }
+      const lightService = mockService('Zone One Sconce #1')
       const accessory = mockAccessory(device, [lightService])
 
       platform.configureAccessory(accessory)
 
-      expect(accessory.displayName).toBe('Primary Bedroom Sconce 1')
-      expect(lightService.displayName).toBe('Primary Bedroom Sconce 1')
+      expect(accessory.displayName).toBe('Zone One Sconce 1')
+      expect(lightService.displayName).toBe('Zone One Sconce 1')
       expect(mockAPI.updatePlatformAccessories).toHaveBeenCalledWith([accessory])
     })
   })
@@ -884,18 +884,18 @@ describe('LevitonDecoraSmartPlatform', () => {
 
     it('should sanitize new accessory names for HAP validation', async () => {
       mockClient.getDevices.mockResolvedValue([
-        { id: 'dev-1', name: 'Primary Bedroom Sconce #1', model: 'DW6HD', serial: 'ABC123' },
+        { id: 'dev-1', name: 'Zone One Sconce #1', model: 'DW6HD', serial: 'ABC123' },
       ])
 
       new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
       await mockAPI.emit('didFinishLaunching')
 
-      expect(mockAPI.platformAccessory).toHaveBeenCalledWith('Primary Bedroom Sconce 1', 'uuid-myleviton-ABC123')
+      expect(mockAPI.platformAccessory).toHaveBeenCalledWith('Zone One Sconce 1', 'uuid-myleviton-ABC123')
       expect(mockAPI.registerPlatformAccessories).toHaveBeenCalled()
     })
 
     it('should sync cached accessory names from Leviton using HAP-safe names', async () => {
-      const device = { id: 'dev-1', name: 'Primary Bedroom Sconce #1', model: 'DW6HD', serial: 'ABC123' }
+      const device = { id: 'dev-1', name: 'Zone One Sconce #1', model: 'DW6HD', serial: 'ABC123' }
       const infoService = mockService()
       const lightService = mockService()
       mockClient.getDevices.mockResolvedValue([device])
@@ -915,9 +915,9 @@ describe('LevitonDecoraSmartPlatform', () => {
 
       await mockAPI.emit('didFinishLaunching')
 
-      expect(accessory.displayName).toBe('Primary Bedroom Sconce 1')
-      expect(infoService.setCharacteristic).toHaveBeenCalledWith('Name', 'Primary Bedroom Sconce 1')
-      expect(lightService.setCharacteristic).toHaveBeenCalledWith('Name', 'Primary Bedroom Sconce 1')
+      expect(accessory.displayName).toBe('Zone One Sconce 1')
+      expect(infoService.setCharacteristic).toHaveBeenCalledWith('Name', 'Zone One Sconce 1')
+      expect(lightService.setCharacteristic).toHaveBeenCalledWith('Name', 'Zone One Sconce 1')
       expect(mockAPI.updatePlatformAccessories).toHaveBeenCalledWith([accessory])
     })
 
@@ -1732,9 +1732,22 @@ describe('Characteristic handlers for all device types', () => {
     jest.clearAllMocks()
   })
 
-  describe('No get handlers registered (push-based state via WebSocket + polling)', () => {
+  // A read handler that asked Leviton made Homebridge slow, so state is pushed
+  // with updateValue() from the WebSocket and polls, and a read never sends a
+  // request. The handler only decides whether the pushed value is still current.
+  describe('Get handlers answer from memory (push-based state via WebSocket + polling)', () => {
+    /** Calls the last get handler and returns what it answered before returning. */
+    const readAtOnce = (characteristic: MockCharacteristic): unknown[] | undefined => {
+      const handler = characteristic.on.mock.calls.filter((call: [string, unknown]) => call[0] === 'get').at(-1)?.[1] as
+        | ((callback: jest.Mock) => void)
+        | undefined
+      const callback = jest.fn()
+      handler?.(callback)
+      return callback.mock.calls[0] as unknown[] | undefined
+    }
+
     ALL_CONTROLLABLE_MODELS.forEach(model => {
-      it(`should NOT register a power get handler for ${model} (value set via updateValue)`, async () => {
+      it(`should answer a power read for ${model} without a request (value set via updateValue)`, async () => {
         const { mockLog, mockAPI, mockClient } = setupMocks()
         // The device list carries the state that setup shows.
         const device = { id: 'dev-1', name: 'Test Device', model, serial: 'ABC123', power: 'ON', brightness: 50 }
@@ -1742,16 +1755,44 @@ describe('Characteristic handlers for all device types', () => {
         
         const platform = new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
         const accessory = mockAccessory(device)
+        const onChar = mockCharacteristic()
+        const service = mockService()
+        service.getCharacteristic = jest.fn((type: string) => (type === 'On' ? onChar : mockCharacteristic()))
+        accessory.getService = jest.fn(() => service)
         platform.configureAccessory(accessory)
+        expect(readAtOnce(onChar)).toEqual([expect.any(Error)]) // Leviton has not reported it yet
         
         await mockAPI.emit('didFinishLaunching')
+        onChar.value = true
+
+        expect(readAtOnce(onChar)).toEqual([null, true])
+        expect(mockClient.getDeviceStatus).not.toHaveBeenCalled()
+      })
+    })
+
+    ;[...ALL_DIMMER_MODELS, ...FAN_MODELS].forEach(model => {
+      it(`should answer a brightness read for ${model} without a request (value set via updateValue)`, async () => {
+        const { mockLog, mockAPI, mockClient } = setupMocks()
+        // The device list carries the state that setup shows.
+        const device = { id: 'dev-1', name: 'Test Device', model, serial: 'ABC123', power: 'ON', brightness: 75, minLevel: 1, maxLevel: 100 }
+        mockClient.getDevices.mockResolvedValue([device])
         
-        const service = accessory.getService()
-        const onChar = service.getCharacteristic()
-        const getHandlerCalls = onChar.on.mock.calls.filter((call: [string, unknown]) => call[0] === 'get')
+        const platform = new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
+        const accessory = mockAccessory(device)
+        const levelChar = mockCharacteristic()
+        const levelType = FAN_MODELS.includes(model) ? 'RotationSpeed' : 'Brightness'
+        const service = mockService()
+        service.getCharacteristic = jest.fn((type: string) => (type === levelType ? levelChar : mockCharacteristic()))
+        accessory.getService = jest.fn(() => service)
+        platform.configureAccessory(accessory)
+        expect(readAtOnce(levelChar)).toEqual([expect.any(Error)]) // Leviton has not reported it yet
         
-        // No get handlers should be registered — state is pushed via updateValue()
-        expect(getHandlerCalls.length).toBe(0)
+        await mockAPI.emit('didFinishLaunching')
+        levelChar.value = 75
+
+        expect(readAtOnce(levelChar)).toEqual([null, 75])
+        // The initial value comes from the device list, with no status request
+        expect(mockClient.getDeviceStatus).not.toHaveBeenCalled()
       })
     })
   })
@@ -1786,35 +1827,6 @@ describe('Characteristic handlers for all device types', () => {
           { signal: expect.any(AbortSignal), canRetry: expect.any(Function), attemptTimeoutMs: 2500, maxAttempts: 5, onAttempt: expect.any(Function) },
         )
         expect(callback).toHaveBeenCalledWith()
-      })
-    })
-  })
-
-  describe('Brightness characteristic for dimmers and fan (no get handler)', () => {
-    const modelsWithBrightness = [...ALL_DIMMER_MODELS, ...FAN_MODELS]
-    
-    modelsWithBrightness.forEach(model => {
-      it(`should NOT register brightness get handler for ${model} (value set via updateValue)`, async () => {
-        const { mockLog, mockAPI, mockClient } = setupMocks()
-        // The device list carries the state that setup shows.
-        const device = { id: 'dev-1', name: 'Test Device', model, serial: 'ABC123', power: 'ON', brightness: 75, minLevel: 1, maxLevel: 100 }
-        mockClient.getDevices.mockResolvedValue([device])
-        
-        const platform = new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
-        const accessory = mockAccessory(device)
-        platform.configureAccessory(accessory)
-        
-        await mockAPI.emit('didFinishLaunching')
-        
-        const service = accessory.getService()
-        const brightnessChar = service.getCharacteristic()
-        
-        // No get handlers should be registered — state is pushed via updateValue()
-        const getHandlerCalls = brightnessChar.on.mock.calls.filter((call: [string, unknown]) => call[0] === 'get')
-        expect(getHandlerCalls.length).toBe(0)
-        
-        // The initial value comes from the device list, with no status request
-        expect(mockClient.getDeviceStatus).not.toHaveBeenCalled()
       })
     })
   })
@@ -2932,8 +2944,10 @@ describeWithSqlite('PagerDuty signals', () => {
 
       // The startup retry signs in fine and is refused again. The signal is not
       // turned off and back on in between (that would resolve and re-open the page).
+      // The first startup signs in twice: the second token shows that the first
+      // one was not the problem. The retry does not check that again.
       await jest.advanceTimersByTimeAsync(15_000)
-      expect(mocks.mockClient.login).toHaveBeenCalledTimes(2)
+      expect(mocks.mockClient.login).toHaveBeenCalledTimes(3)
       expect(readActive()['auth-failed']).toBe(1)
       expect(writtenAt()).toBe(before)
 
@@ -3164,14 +3178,14 @@ describe('device list reads in polls', () => {
     expect(warnings()).toHaveLength(0)
     await internals.pollDevices()
     expect(warnings()).toHaveLength(1)
-    expect(String(warnings()[0]?.[0])).toContain('Could not read the device list for residence 100 in 3 polls in a row')
+    expect(String(warnings()[0]?.[0])).toContain('Could not read the device list for residence 1 in 3 polls in a row')
     await internals.pollDevices()
     expect(warnings()).toHaveLength(1)
     expect(mockClient.getDeviceStatus).not.toHaveBeenCalled()
 
     mockClient.getDevices.mockResolvedValue([{ id: 'dev-1', power: 'ON' }])
     await internals.pollDevices()
-    expect(mockLog).toHaveBeenCalledWith(expect.stringContaining('The device list for residence 100 can be read again'))
+    expect(mockLog).toHaveBeenCalledWith(expect.stringContaining('The device list for residence 1 can be read again'))
   })
 })
 
@@ -3734,7 +3748,8 @@ describe('Write budget, failed-write re-read, and reconnect resync', () => {
       expect(polls()).toBe(3)
     })
 
-    it('polls every 2 minutes while the WebSocket is connected', async () => {
+    it('polls every 2 minutes while the WebSocket is connected and subscribed to every device', async () => {
+      ;(internals as unknown as { subscribedDevices: Array<typeof device> }).subscribedDevices = [device]
       internals.handleWsConnectionChange(true)
       await tick(30)
       expect(polls()).toBe(1)
@@ -3744,6 +3759,13 @@ describe('Write budget, failed-write re-read, and reconnect resync', () => {
 
       await tick(30)
       expect(polls()).toBe(2)
+    })
+
+    it('polls every 30s while the WebSocket is not subscribed to a device', async () => {
+      internals.handleWsConnectionChange(true)
+      await tick(90)
+
+      expect(polls()).toBe(3)
     })
 
     it('goes back to 30s polls as soon as the WebSocket drops', async () => {
@@ -4008,6 +4030,17 @@ describe('Write budget, failed-write re-read, and reconnect resync', () => {
     await jest.advanceTimersByTimeAsync(0)
 
     expect(mocks.mockClient.getDeviceStatus).toHaveBeenCalledWith(device.id, 'test-token')
+  })
+
+  it('polls immediately after a deliberate reconnect too, and does not count it as a drop', async () => {
+    const counted = internals as unknown as { notePushInterrupted: () => void; diagnostics: { wsReconnects: number } }
+    internals.handleWsConnectionChange(true)
+    counted.notePushInterrupted()
+    internals.handleWsConnectionChange(true)
+    await jest.advanceTimersByTimeAsync(0)
+
+    expect(mocks.mockClient.getDeviceStatus).toHaveBeenCalledTimes(1)
+    expect(counted.diagnostics.wsReconnects).toBe(0)
   })
 
   it('queues one resync when a reconnect lands during a running poll', async () => {

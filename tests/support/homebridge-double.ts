@@ -8,9 +8,11 @@
  *
  * The real `homebridge` and `@homebridge/hap-nodejs` packages are ESM only and
  * cannot load under Jest's CommonJS runtime on Node 22, so this double covers
- * the surface the platform uses. It keeps the one HAP behavior the tests rely
- * on: a write to a characteristic with no `set` listener is stored and reported
- * as a success (see `Characteristic.handleSetRequest` in hap-nodejs).
+ * the surface the platform uses. It keeps the HAP behaviors the tests rely on:
+ * - a write to a characteristic with no `set` listener is stored and reported
+ *   as a success (see `Characteristic.handleSetRequest` in hap-nodejs)
+ * - a read of a characteristic with no `get` listener answers the stored value,
+ *   however old it is (see `Characteristic.handleGetRequest`)
  */
 
 import { EventEmitter } from 'node:events'
@@ -22,6 +24,8 @@ type Props = { minValue?: number; maxValue?: number; minStep?: number }
 export class FakeCharacteristic extends EventEmitter {
   value: unknown
   props: Props
+  /** The HAPStatus of the last failed write or read; 0 once a value is set. */
+  statusCode = 0
   /** Every value the plugin pushed with updateValue, oldest first: what HomeKit was shown. */
   readonly history: unknown[] = []
 
@@ -32,6 +36,7 @@ export class FakeCharacteristic extends EventEmitter {
   }
 
   updateValue(value: unknown): this {
+    this.statusCode = 0
     this.value = value
     this.history.push(value)
     return this
@@ -167,7 +172,7 @@ export const HAP_STATUS = {
   INVALID_VALUE_IN_REQUEST: -70410,
 } as const
 
-/** The HAPStatus a set handler's error turns into, as hap-nodejs maps it. */
+/** The HAPStatus a get or set handler's error turns into, as hap-nodejs maps it. */
 function hapStatusOf(error: unknown): number {
   if (typeof error === 'number') {
     return error
@@ -201,6 +206,7 @@ export function homekitWrite(characteristic: FakeCharacteristic, value: unknown)
       return Promise.reject(HAP_STATUS.INVALID_VALUE_IN_REQUEST)
     }
   }
+  characteristic.statusCode = 0
   if (characteristic.listenerCount('set') === 0) {
     characteristic.value = checked
     return Promise.resolve()
@@ -213,13 +219,42 @@ export function homekitWrite(characteristic: FakeCharacteristic, value: unknown)
       }
       answered = true
       if (error) {
+        characteristic.statusCode = hapStatusOf(error)
         // hap-nodejs rejects with the numeric HAPStatus, not an Error.
         // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors
-        reject(hapStatusOf(error))
+        reject(characteristic.statusCode)
         return
       }
+      characteristic.statusCode = 0
       characteristic.value = checked
       resolve()
+    })
+  })
+}
+
+/**
+ * Reads the characteristic the way HomeKit does through HAP-NodeJS
+ * (`Characteristic.handleGetRequest`): the `get` listener answers when there is
+ * one. Without one the stored value is returned, unless the last write failed.
+ * A failure rejects with a numeric HAPStatus, which Home shows as No Response.
+ */
+export function homekitRead(characteristic: FakeCharacteristic): Promise<unknown> {
+  if (characteristic.listenerCount('get') === 0) {
+    // hap-nodejs rejects with the numeric HAPStatus, not an Error.
+    // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors
+    return characteristic.statusCode === 0 ? Promise.resolve(characteristic.value) : Promise.reject(characteristic.statusCode)
+  }
+  return new Promise((resolve, reject) => {
+    characteristic.emit('get', (error?: unknown, value?: unknown) => {
+      if (error) {
+        characteristic.statusCode = hapStatusOf(error)
+        // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors
+        reject(characteristic.statusCode)
+        return
+      }
+      characteristic.statusCode = 0
+      characteristic.value = value
+      resolve(value)
     })
   })
 }

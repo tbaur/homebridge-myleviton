@@ -11,9 +11,9 @@ import {
   sanitizeHapName,
   isValidHapName,
   sanitizeObject,
-  truncate,
   maskToken,
-  createResponsePreview,
+  describeErrorBody,
+  describeUrl,
   sanitizeStackTrace,
 } from '../../src/utils/sanitizers'
 
@@ -75,7 +75,7 @@ describe('sanitizeString', () => {
 
 describe('sanitizeHapName', () => {
   it('should remove characters rejected by HAP-NodeJS names', () => {
-    expect(sanitizeHapName('Primary Bedroom Sconce #1')).toBe('Primary Bedroom Sconce 1')
+    expect(sanitizeHapName('Zone One Sconce #1')).toBe('Zone One Sconce 1')
   })
 
   it('should preserve spaces and apostrophes', () => {
@@ -120,13 +120,13 @@ describe('sanitizeHapName', () => {
 
 describe('isValidHapName', () => {
   it('should accept HAP-compliant names', () => {
-    expect(isValidHapName('Primary Bedroom Sconce 1')).toBe(true)
+    expect(isValidHapName('Zone One Sconce 1')).toBe(true)
     expect(isValidHapName("Tom's Office Light")).toBe(true)
     expect(isValidHapName('Hallway - Sconce')).toBe(true)
   })
 
   it('should reject names with invalid characters', () => {
-    expect(isValidHapName('Primary Bedroom Sconce #1')).toBe(false)
+    expect(isValidHapName('Zone One Sconce #1')).toBe(false)
     expect(isValidHapName('!Front Porch')).toBe(false)
     expect(isValidHapName('Front Porch!')).toBe(false)
   })
@@ -198,30 +198,6 @@ describe('sanitizeObject', () => {
   })
 })
 
-describe('truncate', () => {
-  it('should truncate long strings', () => {
-    const long = 'a'.repeat(100)
-    const result = truncate(long, 20)
-    
-    expect(result).toHaveLength(20)
-    expect(result.endsWith('...')).toBe(true)
-  })
-
-  it('should not truncate short strings', () => {
-    const short = 'hello'
-    const result = truncate(short, 20)
-    
-    expect(result).toBe('hello')
-  })
-
-  it('should use custom suffix', () => {
-    const long = 'a'.repeat(100)
-    const result = truncate(long, 20, '[...]')
-    
-    expect(result.endsWith('[...]')).toBe(true)
-  })
-})
-
 describe('maskToken', () => {
   it('should not disclose any part of the token', () => {
     // No hex characters: the fingerprint is randomly salted hex, so a token
@@ -251,14 +227,38 @@ describe('maskToken', () => {
   })
 })
 
-describe('createResponsePreview', () => {
-  it('should sanitize and truncate', () => {
-    const response = 'Response with password=secret and lots of data ' + 'x'.repeat(300)
-    const result = createResponsePreview(response, 100)
-    
-    expect(result.length).toBeLessThanOrEqual(100)
-    expect(result).not.toContain('secret')
-    expect(result).toContain('password=***')
+describe('describeUrl', () => {
+  const BASE = 'https://my.leviton.com/api'
+
+  it.each([
+    ['/Person/770001/residentialPermissions', '/Person/***/residentialPermissions'],
+    ['/ResidentialAccounts/880001/residences', '/ResidentialAccounts/***/residences'],
+    ['/Residences/00000000-0000-0000-0000-000000000001/iotSwitches', '/Residences/***/iotSwitches'],
+    ['/IotSwitches/990001', '/IotSwitches/***'],
+    ['/Person/login?include=user', '/Person/login?include=user'],
+  ])('shows %s as %s', (address, shown) => {
+    expect(describeUrl(`${BASE}${address}`, BASE)).toBe(shown)
+  })
+
+  it('replaces the ids in an address on another host too', () => {
+    expect(describeUrl('http://127.0.0.1:8080/api/Residences/990001/iotSwitches', BASE))
+      .toBe('http://127.0.0.1:8080/api/Residences/***/iotSwitches')
+  })
+})
+
+describe('describeErrorBody', () => {
+  it('shows Leviton\'s error code and the size', () => {
+    expect(describeErrorBody('{"error":{"code":"LOGIN_FAILED","message":"user@example.com"}}')).toBe('LOGIN_FAILED (62 bytes)')
+  })
+
+  it.each([
+    ['text', 'token=test-token'],
+    ['null', 'null'],
+    ['an error that is not an object', '{"error":"770001"}'],
+    ['a code that is not an error code', '{"error":{"code":"user 770001"}}'],
+    ['a code that is a number', '{"error":{"code":770001}}'],
+  ])('shows only the size of %s', (_name, body) => {
+    expect(describeErrorBody(body)).toBe(`(${body.length} bytes)`)
   })
 })
 

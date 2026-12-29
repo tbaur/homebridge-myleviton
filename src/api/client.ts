@@ -23,7 +23,7 @@ import { CircuitBreaker, CircuitState } from './circuit-breaker'
 import { ResponseCache } from './cache'
 import { RequestDeduplicator } from './request-queue'
 import { validateEmail, validatePassword, validateDeviceId, validateToken, validateBrightness, validatePowerState } from '../utils/validators'
-import { maskToken, createResponsePreview } from '../utils/sanitizers'
+import { maskToken, describeErrorBody, describeUrl } from '../utils/sanitizers'
 import { withRetry } from '../utils/retry'
 import type { 
   DeviceInfo, 
@@ -298,13 +298,14 @@ export class LevitonApiClient {
     const method = options.method || 'GET'
     const dedupeKey = `${method}:${url}`
 
-    debugLog(`[API] ${method} ${url}`)
+    const address = describeUrl(url, this.config.baseUrl)
+    debugLog(`[API] ${method} ${address}`)
 
     // Check cache first
     if (useCache && method === 'GET') {
       const cached = this.cache.get(cacheKey)
       if (cached !== null) {
-        debugLog(`[API] Cache hit: ${cacheKey}`)
+        debugLog(`[API] Cache hit: ${address}`)
         return cached as T
       }
     }
@@ -389,7 +390,7 @@ export class LevitonApiClient {
     // Rate limit write operations (counted once per logical request, not per retry)
     if (method !== 'GET') {
       if (!this.rateLimiter.tryAcquire()) {
-        this.config.logger?.warn?.(`Rate limit exceeded for ${method} ${url}`)
+        this.config.logger?.warn?.(`Rate limit exceeded for ${method} ${describeUrl(url, this.config.baseUrl)}`)
         throw new ApiResponseError(429, 'Rate limit exceeded')
       }
     }
@@ -488,10 +489,11 @@ export class LevitonApiClient {
 
       const responseText = await readBoundedText(response)
       // A successful body can hold the home's location and device addresses,
-      // and debug logs end up in bug reports, so only a failure shows a preview.
+      // and Leviton's error text can repeat the account's ids. Debug logs end up
+      // in bug reports, so neither is shown.
       debugLog(response.ok
         ? `[API] Response: ${response.status} (${Buffer.byteLength(responseText, 'utf8')} bytes)`
-        : `[API] Response: ${response.status} ${createResponsePreview(responseText, 100)}`)
+        : `[API] Response: ${response.status} ${describeErrorBody(responseText)}`)
 
       if (!response.ok) {
         throw createApiError(response.status, response.statusText, responseText)
@@ -508,8 +510,9 @@ export class LevitonApiClient {
 
       try {
         return JSON.parse(responseText) as T
-      } catch (e) {
-        throw new ApiParseError(`Failed to parse JSON: ${(e as Error).message}`, responseText)
+      } catch {
+        // The parser's own message quotes the body, which can hold a token.
+        throw new ApiParseError(`Failed to parse JSON (${Buffer.byteLength(responseText, 'utf8')} bytes)`, responseText)
       }
     } catch (error) {
       if ((error as Error).name === 'AbortError') {

@@ -516,9 +516,10 @@ describe('LevitonWebSocket', () => {
       ws.connect()
       const mock = getLastMockInstance()
       mock.triggerOpen()
-      mock.triggerRawMessage('not json')
+      mock.triggerRawMessage('SERIAL-0001 is not json')
 
-      expect(mockLogger.error).toHaveBeenCalled()
+      // The size only: a frame can name a device or hold its details.
+      expect(mockLogger.error).toHaveBeenCalledWith('Failed to parse WebSocket message (23 bytes)')
       ws.close()
     })
 

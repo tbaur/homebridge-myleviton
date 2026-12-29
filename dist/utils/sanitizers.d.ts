@@ -31,10 +31,6 @@ export declare function sanitizeHapName(name: string, fallback?: string): string
  */
 export declare function sanitizeObject<T extends Record<string, unknown>>(obj: T): T;
 /**
- * Truncate a string to a maximum length
- */
-export declare function truncate(str: string, maxLength: number, suffix?: string): string;
-/**
  * Fingerprint a token for logging.
  *
  * Emits a salted hash and a length rather than any part of the token itself.
@@ -44,9 +40,16 @@ export declare function truncate(str: string, maxLength: number, suffix?: string
  */
 export declare function maskToken(token: string): string;
 /**
- * Create a safe preview of a response body for logging
+ * A request address for the log: the path with every id replaced, so a log in
+ * a bug report does not say whose account it came from.
  */
-export declare function createResponsePreview(body: string, maxLength?: number): string;
+export declare function describeUrl(url: string, baseUrl?: string): string;
+/**
+ * A failed response's body for the log: Leviton's error code, when it has one,
+ * and the size. Leviton's error text can repeat the request path or the value
+ * it refused, so the text itself is never shown.
+ */
+export declare function describeErrorBody(body: string): string;
 /**
  * Sanitize stack trace by removing absolute file paths that might expose
  * system info. Uses index scans instead of a regex to avoid ReDoS

@@ -192,12 +192,13 @@ class LevitonApiClient {
         const { useCache = false, cacheKey = url, bypassCircuitBreaker: _bypassCircuitBreaker = false, debugLog = () => { }, } = requestOptions;
         const method = options.method || 'GET';
         const dedupeKey = `${method}:${url}`;
-        debugLog(`[API] ${method} ${url}`);
+        const address = (0, sanitizers_1.describeUrl)(url, this.config.baseUrl);
+        debugLog(`[API] ${method} ${address}`);
         // Check cache first
         if (useCache && method === 'GET') {
             const cached = this.cache.get(cacheKey);
             if (cached !== null) {
-                debugLog(`[API] Cache hit: ${cacheKey}`);
+                debugLog(`[API] Cache hit: ${address}`);
                 return cached;
             }
         }
@@ -252,7 +253,7 @@ class LevitonApiClient {
         // Rate limit write operations (counted once per logical request, not per retry)
         if (method !== 'GET') {
             if (!this.rateLimiter.tryAcquire()) {
-                this.config.logger?.warn?.(`Rate limit exceeded for ${method} ${url}`);
+                this.config.logger?.warn?.(`Rate limit exceeded for ${method} ${(0, sanitizers_1.describeUrl)(url, this.config.baseUrl)}`);
                 throw new errors_1.ApiResponseError(429, 'Rate limit exceeded');
             }
         }
@@ -336,10 +337,11 @@ class LevitonApiClient {
             });
             const responseText = await readBoundedText(response);
             // A successful body can hold the home's location and device addresses,
-            // and debug logs end up in bug reports, so only a failure shows a preview.
+            // and Leviton's error text can repeat the account's ids. Debug logs end up
+            // in bug reports, so neither is shown.
             debugLog(response.ok
                 ? `[API] Response: ${response.status} (${Buffer.byteLength(responseText, 'utf8')} bytes)`
-                : `[API] Response: ${response.status} ${(0, sanitizers_1.createResponsePreview)(responseText, 100)}`);
+                : `[API] Response: ${response.status} ${(0, sanitizers_1.describeErrorBody)(responseText)}`);
             if (!response.ok) {
                 throw (0, errors_1.createApiError)(response.status, response.statusText, responseText);
             }
@@ -353,8 +355,9 @@ class LevitonApiClient {
             try {
                 return JSON.parse(responseText);
             }
-            catch (e) {
-                throw new errors_1.ApiParseError(`Failed to parse JSON: ${e.message}`, responseText);
+            catch {
+                // The parser's own message quotes the body, which can hold a token.
+                throw new errors_1.ApiParseError(`Failed to parse JSON (${Buffer.byteLength(responseText, 'utf8')} bytes)`, responseText);
             }
         }
         catch (error) {
