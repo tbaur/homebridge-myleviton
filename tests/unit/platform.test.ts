@@ -370,7 +370,7 @@ describe('LevitonDecoraSmartPlatform', () => {
 
     it('should sanitize cached accessory names before launch validation', () => {
       const platform = new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
-      const device = { id: 'dev-1', name: 'Primary Bedroom Sconce #1', model: 'DW6HD', serial: 'ABC123' }
+      const device = { id: 'dev-1', name: 'Zone One Sconce #1', model: 'DW6HD', serial: 'ABC123' }
       const accessory = mockAccessory(device)
       const infoService = mockService()
       const lightService = mockService()
@@ -387,9 +387,9 @@ describe('LevitonDecoraSmartPlatform', () => {
 
       platform.configureAccessory(accessory)
 
-      expect(accessory.displayName).toBe('Primary Bedroom Sconce 1')
-      expect(infoService.setCharacteristic).toHaveBeenCalledWith('Name', 'Primary Bedroom Sconce 1')
-      expect(lightService.setCharacteristic).toHaveBeenCalledWith('Name', 'Primary Bedroom Sconce 1')
+      expect(accessory.displayName).toBe('Zone One Sconce 1')
+      expect(infoService.setCharacteristic).toHaveBeenCalledWith('Name', 'Zone One Sconce 1')
+      expect(lightService.setCharacteristic).toHaveBeenCalledWith('Name', 'Zone One Sconce 1')
     })
 
     it('should persist sanitized cache via updatePlatformAccessories synchronously', () => {
@@ -398,19 +398,19 @@ describe('LevitonDecoraSmartPlatform', () => {
       // on subsequent restarts is to flush a sanitized cache file synchronously
       // from configureAccessory before initialize() runs.
       const platform = new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
-      const device = { id: 'dev-1', name: 'Primary Bedroom Sconce #1', model: 'DW6HD', serial: 'ABC123' }
+      const device = { id: 'dev-1', name: 'Zone One Sconce #1', model: 'DW6HD', serial: 'ABC123' }
       const accessory = mockAccessory(device)
 
       platform.configureAccessory(accessory)
 
       expect(mockAPI.updatePlatformAccessories).toHaveBeenCalledWith([accessory])
-      expect(accessory.context.device?.name).toBe('Primary Bedroom Sconce 1')
+      expect(accessory.context.device?.name).toBe('Zone One Sconce 1')
     })
 
     it('should sanitize cached displayName even when context.device.name is missing', () => {
       const platform = new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
       const accessory = {
-        displayName: 'Primary Bedroom Sconce #1',
+        displayName: 'Zone One Sconce #1',
         UUID: 'myleviton-orphan',
         context: {},
         getService: jest.fn().mockReturnValue(mockService()),
@@ -422,24 +422,24 @@ describe('LevitonDecoraSmartPlatform', () => {
 
       platform.configureAccessory(accessory as unknown as ReturnType<typeof mockAccessory>)
 
-      expect(accessory.displayName).toBe('Primary Bedroom Sconce 1')
+      expect(accessory.displayName).toBe('Zone One Sconce 1')
       expect(mockAPI.updatePlatformAccessories).toHaveBeenCalledWith([accessory])
     })
 
     it('should not persist when cached name is already HAP-valid', () => {
       const platform = new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
-      const device = { id: 'dev-1', name: 'Primary Bedroom Sconce 1', model: 'DW6HD', serial: 'ABC123' }
+      const device = { id: 'dev-1', name: 'Zone One Sconce 1', model: 'DW6HD', serial: 'ABC123' }
       const accessory = mockAccessory(device)
 
       platform.configureAccessory(accessory)
 
-      expect(accessory.displayName).toBe('Primary Bedroom Sconce 1')
+      expect(accessory.displayName).toBe('Zone One Sconce 1')
       expect(mockAPI.updatePlatformAccessories).not.toHaveBeenCalled()
     })
 
     it('should rename through accessory.updateDisplayName', () => {
       const platform = new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
-      const device = { id: 'dev-1', name: 'Primary Bedroom Sconce #1', model: 'DW6HD', serial: 'ABC123' }
+      const device = { id: 'dev-1', name: 'Zone One Sconce #1', model: 'DW6HD', serial: 'ABC123' }
       const updateDisplayName = jest.fn(function (this: { displayName: string }, value: string) {
         this.displayName = value
       })
@@ -450,8 +450,8 @@ describe('LevitonDecoraSmartPlatform', () => {
 
       platform.configureAccessory(accessory)
 
-      expect(updateDisplayName).toHaveBeenCalledWith('Primary Bedroom Sconce 1')
-      expect(accessory.displayName).toBe('Primary Bedroom Sconce 1')
+      expect(updateDisplayName).toHaveBeenCalledWith('Zone One Sconce 1')
+      expect(accessory.displayName).toBe('Zone One Sconce 1')
     })
 
     it('should sanitize service.displayName so cache deserialize stays silent', () => {
@@ -461,26 +461,26 @@ describe('LevitonDecoraSmartPlatform', () => {
       // Cleaning the accessory's displayName alone leaves bad service.displayName
       // values in the cache, so the warning re-fires every restart.
       const platform = new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
-      const device = { id: 'dev-1', name: 'Primary Bedroom Sconce #1', model: 'DW6HD', serial: 'ABC123' }
-      const lightService = mockService('Primary Bedroom Sconce #1')
+      const device = { id: 'dev-1', name: 'Zone One Sconce #1', model: 'DW6HD', serial: 'ABC123' }
+      const lightService = mockService('Zone One Sconce #1')
       const accessory = mockAccessory(device, [lightService])
 
       platform.configureAccessory(accessory)
 
-      expect(lightService.displayName).toBe('Primary Bedroom Sconce 1')
-      expect(lightService.setCharacteristic).toHaveBeenCalledWith('Name', 'Primary Bedroom Sconce 1')
+      expect(lightService.displayName).toBe('Zone One Sconce 1')
+      expect(lightService.setCharacteristic).toHaveBeenCalledWith('Name', 'Zone One Sconce 1')
       expect(mockAPI.updatePlatformAccessories).toHaveBeenCalledWith([accessory])
     })
 
     it('should leave HAP-valid service displayNames alone', () => {
       const platform = new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
-      const device = { id: 'dev-1', name: 'Primary Bedroom Sconce 1', model: 'DW6HD', serial: 'ABC123' }
-      const cleanService = mockService('Primary Bedroom Sconce 1')
+      const device = { id: 'dev-1', name: 'Zone One Sconce 1', model: 'DW6HD', serial: 'ABC123' }
+      const cleanService = mockService('Zone One Sconce 1')
       const accessory = mockAccessory(device, [cleanService])
 
       platform.configureAccessory(accessory)
 
-      expect(cleanService.displayName).toBe('Primary Bedroom Sconce 1')
+      expect(cleanService.displayName).toBe('Zone One Sconce 1')
       expect(mockAPI.updatePlatformAccessories).not.toHaveBeenCalled()
     })
 
@@ -530,14 +530,14 @@ describe('LevitonDecoraSmartPlatform', () => {
       // Accessory.displayName is already clean but a service still has '#'.
       // The cache must still be flushed so the next deserialize is silent.
       const platform = new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
-      const device = { id: 'dev-1', name: 'Primary Bedroom Sconce 1', model: 'DW6HD', serial: 'ABC123' }
-      const lightService = mockService('Primary Bedroom Sconce #1')
+      const device = { id: 'dev-1', name: 'Zone One Sconce 1', model: 'DW6HD', serial: 'ABC123' }
+      const lightService = mockService('Zone One Sconce #1')
       const accessory = mockAccessory(device, [lightService])
 
       platform.configureAccessory(accessory)
 
-      expect(accessory.displayName).toBe('Primary Bedroom Sconce 1')
-      expect(lightService.displayName).toBe('Primary Bedroom Sconce 1')
+      expect(accessory.displayName).toBe('Zone One Sconce 1')
+      expect(lightService.displayName).toBe('Zone One Sconce 1')
       expect(mockAPI.updatePlatformAccessories).toHaveBeenCalledWith([accessory])
     })
   })
@@ -884,18 +884,18 @@ describe('LevitonDecoraSmartPlatform', () => {
 
     it('should sanitize new accessory names for HAP validation', async () => {
       mockClient.getDevices.mockResolvedValue([
-        { id: 'dev-1', name: 'Primary Bedroom Sconce #1', model: 'DW6HD', serial: 'ABC123' },
+        { id: 'dev-1', name: 'Zone One Sconce #1', model: 'DW6HD', serial: 'ABC123' },
       ])
 
       new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
       await mockAPI.emit('didFinishLaunching')
 
-      expect(mockAPI.platformAccessory).toHaveBeenCalledWith('Primary Bedroom Sconce 1', 'uuid-myleviton-ABC123')
+      expect(mockAPI.platformAccessory).toHaveBeenCalledWith('Zone One Sconce 1', 'uuid-myleviton-ABC123')
       expect(mockAPI.registerPlatformAccessories).toHaveBeenCalled()
     })
 
     it('should sync cached accessory names from Leviton using HAP-safe names', async () => {
-      const device = { id: 'dev-1', name: 'Primary Bedroom Sconce #1', model: 'DW6HD', serial: 'ABC123' }
+      const device = { id: 'dev-1', name: 'Zone One Sconce #1', model: 'DW6HD', serial: 'ABC123' }
       const infoService = mockService()
       const lightService = mockService()
       mockClient.getDevices.mockResolvedValue([device])
@@ -915,9 +915,9 @@ describe('LevitonDecoraSmartPlatform', () => {
 
       await mockAPI.emit('didFinishLaunching')
 
-      expect(accessory.displayName).toBe('Primary Bedroom Sconce 1')
-      expect(infoService.setCharacteristic).toHaveBeenCalledWith('Name', 'Primary Bedroom Sconce 1')
-      expect(lightService.setCharacteristic).toHaveBeenCalledWith('Name', 'Primary Bedroom Sconce 1')
+      expect(accessory.displayName).toBe('Zone One Sconce 1')
+      expect(infoService.setCharacteristic).toHaveBeenCalledWith('Name', 'Zone One Sconce 1')
+      expect(lightService.setCharacteristic).toHaveBeenCalledWith('Name', 'Zone One Sconce 1')
       expect(mockAPI.updatePlatformAccessories).toHaveBeenCalledWith([accessory])
     })
 

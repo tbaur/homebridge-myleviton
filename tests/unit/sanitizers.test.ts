@@ -75,7 +75,7 @@ describe('sanitizeString', () => {
 
 describe('sanitizeHapName', () => {
   it('should remove characters rejected by HAP-NodeJS names', () => {
-    expect(sanitizeHapName('Primary Bedroom Sconce #1')).toBe('Primary Bedroom Sconce 1')
+    expect(sanitizeHapName('Zone One Sconce #1')).toBe('Zone One Sconce 1')
   })
 
   it('should preserve spaces and apostrophes', () => {
@@ -120,13 +120,13 @@ describe('sanitizeHapName', () => {
 
 describe('isValidHapName', () => {
   it('should accept HAP-compliant names', () => {
-    expect(isValidHapName('Primary Bedroom Sconce 1')).toBe(true)
+    expect(isValidHapName('Zone One Sconce 1')).toBe(true)
     expect(isValidHapName("Tom's Office Light")).toBe(true)
     expect(isValidHapName('Hallway - Sconce')).toBe(true)
   })
 
   it('should reject names with invalid characters', () => {
-    expect(isValidHapName('Primary Bedroom Sconce #1')).toBe(false)
+    expect(isValidHapName('Zone One Sconce #1')).toBe(false)
     expect(isValidHapName('!Front Porch')).toBe(false)
     expect(isValidHapName('Front Porch!')).toBe(false)
   })
