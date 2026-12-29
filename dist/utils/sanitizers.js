@@ -13,9 +13,9 @@ exports.sanitizeString = sanitizeString;
 exports.isValidHapName = isValidHapName;
 exports.sanitizeHapName = sanitizeHapName;
 exports.sanitizeObject = sanitizeObject;
-exports.truncate = truncate;
 exports.maskToken = maskToken;
-exports.createResponsePreview = createResponsePreview;
+exports.describeUrl = describeUrl;
+exports.describeErrorBody = describeErrorBody;
 exports.sanitizeStackTrace = sanitizeStackTrace;
 const node_crypto_1 = require("node:crypto");
 /**
@@ -137,15 +137,6 @@ function sanitizeObject(obj) {
     return sanitizeValue(obj);
 }
 /**
- * Truncate a string to a maximum length
- */
-function truncate(str, maxLength, suffix = '...') {
-    if (str.length <= maxLength) {
-        return str;
-    }
-    return str.substring(0, maxLength - suffix.length) + suffix;
-}
-/**
  * Per-process salt so a fingerprint cannot be matched against a token that
  * leaked from somewhere else, or correlated across restarts.
  */
@@ -169,12 +160,35 @@ function maskToken(token) {
         .substring(0, 8);
     return `***${fingerprint}(len=${token.length})`;
 }
+/** Leviton's collections whose next path segment is an id. */
+const ID_PATH_SEGMENT = /\/(Person|ResidentialAccounts|Residences|IotSwitches)\/(?!login\b)[^/?]+/g;
 /**
- * Create a safe preview of a response body for logging
+ * A request address for the log: the path with every id replaced, so a log in
+ * a bug report does not say whose account it came from.
  */
-function createResponsePreview(body, maxLength = 200) {
-    const sanitized = sanitizeString(body);
-    return truncate(sanitized, maxLength);
+function describeUrl(url, baseUrl = '') {
+    const path = baseUrl !== '' && url.startsWith(baseUrl) ? url.slice(baseUrl.length) : url;
+    return path.replace(ID_PATH_SEGMENT, '/$1/***');
+}
+/** Leviton's own error codes, such as MODEL_NOT_FOUND. */
+const ERROR_CODE = /^[A-Z][A-Z_]{0,40}$/;
+/**
+ * A failed response's body for the log: Leviton's error code, when it has one,
+ * and the size. Leviton's error text can repeat the request path or the value
+ * it refused, so the text itself is never shown.
+ */
+function describeErrorBody(body) {
+    const size = `(${Buffer.byteLength(body, 'utf8')} bytes)`;
+    let parsed;
+    try {
+        parsed = JSON.parse(body);
+    }
+    catch {
+        return size;
+    }
+    const error = typeof parsed === 'object' && parsed !== null && 'error' in parsed ? parsed.error : undefined;
+    const code = typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined;
+    return typeof code === 'string' && ERROR_CODE.test(code) ? `${code} ${size}` : size;
 }
 /**
  * Sanitize stack trace by removing absolute file paths that might expose

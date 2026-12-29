@@ -17,7 +17,7 @@ For configuration, diagnostics fields, and general troubleshooting, see [README-
 | Slow write warning | `The write handler for the characteristic 'On' ... was slow to respond!` | Usually **no** — see [Slow write warnings](#slow-write-warnings) |
 | Light turns back on after a paddle press | `Switch applied command` right after `At switch` | **Sometimes** — see [Light turns back on](#a-light-turns-back-on-after-you-turn-it-off-at-the-switch) |
 | Single REST error in diagnostics | `api ... err 1` with `health: healthy` | Usually **no** — see [Silent API errors](#silent-api-errors-in-diagnostics) |
-| Sustained cloud outage | `No Response` in Home, connectivity sensor open | **Yes** — investigate / open an issue |
+| Sustained cloud outage | `No Response` in Home after about 4 minutes, connectivity sensor open | **Yes** — investigate / open an issue |
 | Sign-in failure | `Could not sign in to My Leviton` | Usually **no** — retried after 15 seconds, up to every 5 minutes |
 | Auth failure | `Leviton rejected the sign-in` | **Yes** — check credentials |
 
@@ -31,9 +31,9 @@ This is a **server-side** limitation. The plugin cannot prevent Leviton from ret
 
 - **WebSocket:** automatic reconnect with exponential backoff, then indefinite long-tail retry; every device is re-read right after a reconnect
 - **REST:** automatic retry for transient network/5xx errors; polling every 30s (default) as a safety net when push is down
-- **Startup:** discovery retries after transient boot-time outages instead of staying offline until restart
+- **Startup:** discovery retries after transient boot-time outages, also when only part of the account loaded, instead of waiting for a restart
 
-If devices stay responsive in Home and reconnect lines appear after errors, you are seeing normal self-healing behavior.
+If devices stay responsive in Home and reconnect lines appear after errors, you are seeing normal self-healing behavior. When neither the WebSocket nor a status read gets through for about 4 minutes, Home shows No Response instead of an old state. It ends by itself when the devices can be read again.
 
 ---
 
@@ -133,7 +133,7 @@ The plugin does not answer HomeKit before Leviton confirms the change. If it did
 2. Gives each attempt **2.5 seconds**. An attempt that gets no answer, a network error or a 5xx is sent again after a short pause (250 ms, then twice as long each time), up to 5 attempts as long as they fit in the 8 seconds. During a load balancer burst about half of requests fail, so a second or third attempt usually gets through. A slow attempt that Leviton applies after all means the switch gets the same command twice; that only matters if someone changes the switch in those same few seconds.
 3. Never holds a write back because other requests failed: during a load balancer burst about half of requests still succeed
 4. Counts a write as done as soon as Leviton's echo of the command on the WebSocket shows the requested state, even when the answer to the request itself is late. When a request had to be sent again, the log then says `<name>: ON 30% (HomeKit | 2614ms, 2 attempts, ws confirmed)`. Leviton can echo a change with a level as two updates, and the write is done once both have come. The switch's own reports never count, because they can come many seconds later and describe an earlier command. A status read never counts either, because Leviton's REST answers can lag the switch by seconds. A write that starts within 11 seconds of another write to the same light waits for Leviton's answer, because the echo it sees may be the earlier write's.
-5. If Leviton has not confirmed the change within 8 seconds, cancels the request and reports a failure; Home keeps showing the last confirmed state, and the log shows `<name>: ON (HomeKit) failed after ...`
+5. If Leviton has not confirmed the change within 8 seconds, cancels the request and reports a failure; Home shows No Response until the device is read again, because Leviton may have applied the change, and the log shows `<name>: ON (HomeKit) failed after ...`
 6. Re-reads that device **3 seconds** after a failed write, because Leviton sometimes applies a change after the request failed
 7. During startup, waits for the sign-in to My Leviton before sending a write, within the same 8 seconds; if the sign-in does not finish, the write fails with `not signed in to My Leviton yet`
 
@@ -197,14 +197,14 @@ The `err` counter tracks **failed logical REST requests** (after retries are exh
 Each poll reads each residence's device list once. A list that cannot be read is logged at **`debug`** only:
 
 ```
-Could not read the device list for residence <id>: <reason>
+Could not read the device list for residence 1: <reason>
 ```
 
-At the default **info** log level, those lines are hidden — so diagnostics can report `err 1` while the main log looks clean. If the same residence's list fails in 3 polls in a row, a **warn** line says so once, and an info line says when it can be read again. A device that is read on its own (an accessory kept from the cache that was not in any list at startup) logs `Polling skipped for <device name>: <reason>` at debug instead.
+The log numbers your residences in the order that Leviton lists them; it never shows their ids. At the default **info** log level, those lines are hidden — so diagnostics can report `err 1` while the main log looks clean. If the same residence's list fails in 3 polls in a row, a **warn** line says so once, and an info line says when it can be read again. A device that is read on its own (an accessory kept from the cache that was not in any list at startup) logs `Polling skipped for <device name>: <reason>` at debug instead.
 
 ### What the plugin does
 
-- Preserves current HomeKit state on poll failure (does not push stale/fallback values), and does not fall back to reading each device on its own while a list fails
+- Keeps the state in Home on a poll failure (does not push stale/fallback values), and does not fall back to reading each device on its own while a list fails. Home shows No Response only when the WebSocket is down too and no read has worked for about 4 minutes
 - Retries transient errors automatically (network, timeout, 5xx)
 - Next poll cycle usually succeeds; health stays **healthy** unless error rate crosses thresholds (see [README-DETAILED.md](README-DETAILED.md#diagnostics))
 

@@ -467,7 +467,8 @@ class LevitonWebSocket {
             parsed = JSON.parse(message);
         }
         catch {
-            this.logger.error(`Failed to parse WebSocket message: ${(0, sanitizers_1.createResponsePreview)(message, 100)}`);
+            // The size only: a frame can name a device or hold its details.
+            this.logger.error(`Failed to parse WebSocket message (${Buffer.byteLength(message, 'utf8')} bytes)`);
             return;
         }
         if (!(0, validators_1.isRecord)(parsed)) {

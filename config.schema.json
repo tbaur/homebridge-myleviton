@@ -51,7 +51,7 @@
         "default": 30,
         "minimum": 10,
         "maximum": 3600,
-        "description": "How often (in seconds) to check device states while the live connection to Leviton is down. Lower values = faster updates but more API calls. Default: 30 seconds."
+        "description": "How often (in seconds) to check device states while the live connection to Leviton is down. Lower values = faster updates but more API calls. Home shows No Response, not an old state, once neither the live connection nor a check has worked for 4 minutes (or for two checks, if that is longer). Default: 30 seconds."
       },
       "connectedPollInterval": {
         "title": "Poll Interval While Connected",

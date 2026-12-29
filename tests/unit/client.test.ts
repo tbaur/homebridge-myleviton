@@ -164,13 +164,75 @@ describe('LevitonApiClient', () => {
       expect(lines.some(line => line.includes('192.0.2.10') || line.includes('"power"'))).toBe(false)
     })
 
-    it('shows a preview of a failed response in debug logs', async () => {
-      mockErrorResponse(400, 'Bad Request', '{"error":{"message":"bad level"}}')
+    // Debug logs end up in bug reports, and Leviton's error text can repeat the
+    // request path or the value it refused, so only the error's code is shown.
+    it('shows the error code of a failed response in debug logs, not its text', async () => {
+      const text = 'Unknown "IotSwitch" id "990001".'
+      mockErrorResponse(404, 'Not Found', JSON.stringify({ error: { statusCode: 404, name: 'Error', message: text, code: 'MODEL_NOT_FOUND' } }))
+      const debugLog = jest.fn()
+
+      await expect(client.getDeviceStatus('990001', 'token123', debugLog)).rejects.toThrow()
+
+      const lines = debugLog.mock.calls.map(call => String(call[0]))
+      expect(lines.some(line => line.includes('Response: 404 MODEL_NOT_FOUND'))).toBe(true)
+      expect(lines.join('\n')).not.toContain('990001')
+    })
+
+    it.each([
+      ['an HTML page', '<html><title>990001</title></html>'],
+      ['a code that is not one word', '{"error":{"code":"no access to 990001","name":"990001"}}'],
+      ['JSON that is not an object', '["990001"]'],
+      ['nothing', ''],
+    ])('shows only the status and size of a failed response that is %s', async (_name, body) => {
+      mockErrorResponse(502, 'Bad Gateway', body)
       const debugLog = jest.fn()
 
       await expect(client.getDeviceStatus('dev1', 'token123', debugLog)).rejects.toThrow()
 
-      expect(debugLog.mock.calls.some(call => String(call[0]).includes('bad level'))).toBe(true)
+      const lines = debugLog.mock.calls.map(call => String(call[0]))
+      expect(lines).toContain(`[API] Response: 502 (${body.length} bytes)`)
+      expect(lines.join('\n')).not.toContain('990001')
+    })
+
+    it('leaves the account, person, residence and device ids out of the logged address', async () => {
+      const debugLog = jest.fn()
+      mockJsonResponse([])
+      await client.getResidentialPermissions('770001', 'token123', debugLog)
+      mockJsonResponse({ id: '880001' })
+      await client.getResidentialAccount('880001', 'token123', debugLog)
+      mockJsonResponse([])
+      await client.getResidences('880001', 'token123', debugLog)
+      mockJsonResponse([])
+      await client.getDevices('990001', 'token123', debugLog)
+      mockJsonResponse({ power: 'ON' })
+      await client.getDeviceStatus('660001', 'token123', debugLog)
+      await client.getDeviceStatus('660001', 'token123', debugLog) // from the cache
+
+      const lines = debugLog.mock.calls.map(call => String(call[0]))
+      expect(lines.join('\n')).not.toMatch(/770001|880001|990001|660001/)
+      expect(lines).toEqual(expect.arrayContaining([
+        '[API] GET /Person/***/residentialPermissions',
+        '[API] GET /ResidentialAccounts/***',
+        '[API] GET /ResidentialAccounts/***/residences',
+        '[API] GET /Residences/***/iotSwitches',
+        '[API] GET /IotSwitches/***',
+        '[API] Cache hit: /IotSwitches/***',
+      ]))
+    })
+
+    it('does not repeat a body it cannot parse in the error', async () => {
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        headers: new Map([['content-type', 'application/json']]) as unknown as Headers,
+        text: () => Promise.resolve('test-token-0001 is not JSON'),
+      })
+
+      const failure = client.getDeviceStatus('dev1', 'token123')
+
+      await expect(failure).rejects.toThrow('Failed to parse JSON (27 bytes)')
+      await expect(failure).rejects.toThrow(ApiParseError)
     })
 
     it('should fetch device status', async () => {

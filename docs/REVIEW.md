@@ -15,7 +15,7 @@ This document is a **point-in-time assessment** after a distinguished/principal-
 | **Error Sanitization** | ✅ | `sanitizeError()`, `sanitizeStackTrace()` in error JSON |
 | **Input Validation** | ✅ | Validators cover schema fields including connectivity/diagnostics options |
 | **HTTPS Only** | ✅ | All API calls to `https://my.leviton.com` |
-| **WebSocket Payload Validation** | ✅ | Inbound fields type-checked; parse failures log sanitized previews |
+| **WebSocket Payload Validation** | ✅ | Inbound fields type-checked; parse failures log only the size of the frame |
 | **npm Audit / CI** | ✅ | `0 vulnerabilities`; audit job in CI |
 
 **Residual risk:** A password entered in the settings page is stored in plain text in `config.json` (documented). `MYLEVITON_PASSWORD` stays off that file. Host hardening still applies to whatever store you use.
@@ -31,7 +31,8 @@ This document is a **point-in-time assessment** after a distinguished/principal-
 | **Token Lifecycle** | ✅ | Default TTL when API omits `ttl`; WS force-reconnect on refresh without a spurious offline flap |
 | **WebSocket Reconnect** | ✅ | Exponential backoff (reset only after `ready`) + long-tail retry after max attempts; silent sockets are closed after two missed ping cycles; polls all devices on reconnect so changes made during the drop are not missed |
 | **HomeKit Writes** | ✅ | Bounded at 8s (under HAP's 9s timeout) so HomeKit always gets the real result; failed writes trigger a device re-read |
-| **Connectivity Sensor** | ✅ | Online when WS **or** recent REST poll succeeds |
+| **State Freshness** | ✅ | Home shows No Response instead of a state that Leviton has not reported in this run, or not for about 4 minutes |
+| **Connectivity Sensor** | ✅ | Online when WS **or** recent REST poll succeeds; reports an outage that started before a restart |
 | **Polling** | ✅ | Reads each residence's device list on a fixed cadence, one request per residence (also a REST connectivity heartbeat) |
 | **Diagnostics Gating** | ✅ | Starts only after successful discovery |
 

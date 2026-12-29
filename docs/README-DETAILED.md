@@ -170,25 +170,25 @@ Advanced documentation for power users, developers, and troubleshooting.
 
 ### Device Discovery
 
-Homebridge shows cached accessories in Home before the plugin has signed in. Each one gets its on/off and level handlers right away, so a change made during startup is not lost: it waits for the sign-in, within the same 8-second limit as any write, and is sent to Leviton. If sign-in does not finish in time (for example, Leviton is unreachable), Home shows No Response and the log says `not signed in to My Leviton yet`.
+Homebridge shows cached accessories in Home before the plugin has signed in. Each one gets its handlers right away. Its state from before the restart is not shown: Home shows No Response for it until Leviton reports it, normally within a few seconds. A change made during startup is not lost: it waits for the sign-in, within the same 8-second limit as any write, and is sent to Leviton. If sign-in does not finish in time (for example, Leviton is unreachable), Home shows No Response and the log says `not signed in to My Leviton yet`.
 
 1. Authenticates with the My Leviton API
 2. Loads **all** residential permissions and merges devices (deduped by id)
-3. For each permission: residential account → its primary residence plus every residence listed for the account → `iotSwitches`. A residence shared with you directly (a permission with a residence and no account) is read too.
+3. For each permission: residential account → its primary residence plus every residence listed for the account → `iotSwitches`. A residence shared with you directly (a permission with a residence and no account) is not read, so its devices are not in HomeKit.
 4. Creates HomeKit accessories for supported, non-excluded devices. Each accessory's starting state comes from the same device list, so startup sends no request per device. Button controllers (DW4BC) have no state to show, so they are skipped and any cached accessory for one is removed.
 5. Handles cached accessories whose device is no longer in the account. Removing an accessory also removes it from its room, scenes and automations in Home, so the plugin is careful:
-   - The first time a device is missing, its accessory is kept, set up from the cache, and marked with the time. The log names it.
+   - The first time a device is missing, its accessory is kept and marked with the time. The log names it.
    - At a later startup, if the device has been missing for at least 24 hours, the accessory is removed. If the device comes back first, the mark is cleared.
    - At most 3 accessories are removed at one startup. If more are due, none are removed and the log names them, so a bad answer from Leviton cannot empty your home.
-   - Nothing is marked or removed unless every account, residence list and device list loaded and was well formed, every residence listed at least one device, every permission named an account or a residence, and each account's residence list included its primary residence. Otherwise the cached accessories are kept and set up from the cache, and the log says how many were kept and why. An account with a residence that has no devices therefore never removes accessories automatically; delete the empty residence in the My Leviton app, or remove accessories in the Homebridge settings.
-   - An accessory that is marked missing keeps its last state in HomeKit and is not polled.
-   - An accessory kept because the discovery was incomplete is still polled, and keeps its cached state until a poll reads it. If Leviton does not know the device (its read answers 404), polling it stops until the next startup.
+   - Nothing is marked or removed unless every account, residence list and device list loaded and was well formed, every residence listed at least one device, every permission named an account or a residence, each account's residence list included its primary residence, and no residence is shared with you directly. Otherwise the cached accessories are kept, and the log says how many were kept and why. An account with a residence that has no devices therefore never removes accessories automatically; delete the empty residence in the My Leviton app, or remove accessories in the Homebridge settings. The same goes for an account that also has a residence shared with it directly, because a missing device may have moved there.
+   - An accessory that is marked missing shows No Response in Home and is not polled.
+   - An accessory kept because the discovery was incomplete is still polled, and shows No Response until a poll or a later discovery reads it. If Leviton does not know the device (its read answers 404), polling it stops until the next startup.
    - A device listed without an id or serial (including a serial of only spaces) makes the discovery incomplete; it never becomes a new accessory.
    - A device whose serial changed but whose id did not keeps its accessory, so its rooms and scenes stay.
    - A device that Leviton marks `deleted` counts as missing.
    - With `removeMissingDevices` set to `false`, nothing is ever removed; the log names accessories that have been missing for over 24 hours so you can remove them yourself.
 6. Subscribes WebSocket only to controllable (non-excluded, non-stateless) devices
-7. Leaves the last known state to Homebridge's own accessory cache, so accessories appear right away at the next startup
+7. Runs again when part of the account did not load (a timeout, a network error, a 5xx, a 429 or an answer that cannot be read), or when Leviton listed no devices at all: after 15 seconds, then twice as long each time, up to every 5 minutes, until everything has loaded. What did load works in the meantime. The log says so once, at the first failure. An account or residence that Leviton refuses (401, 403 or 404) is not tried again until the next startup.
 
 ### Real-Time Updates
 
@@ -196,7 +196,7 @@ Homebridge shows cached accessories in Home before the plugin has signed in. Eac
 2. Subscribes to all device state changes
 3. Instantly updates HomeKit when device state changes
 4. Auto-reconnects with exponential backoff on disconnect
-5. Polling runs continuously as a safety net (also refreshing motion/occupancy): every `connectedPollInterval` seconds (default 120) while the WebSocket is connected, and every `pollInterval` seconds (default 30) while it is down. After a reconnect, every device is read once right away. Each poll reads each residence's device list once, so a home with 50 devices needs one request per poll, not 50. If a list cannot be read, its devices keep what Home shows until the next poll, and no device is read on its own in that poll; after 3 polls in a row the log warns once. An accessory kept from the cache whose device was in no list at startup is read on its own when every list was read. A device that has left its residence's list is not polled until the next startup.
+5. Polling runs continuously as a safety net (also refreshing motion/occupancy): every `connectedPollInterval` seconds (default 120) while the WebSocket is connected, and every `pollInterval` seconds (default 30) while it is down. After a reconnect, every device is read once right away. Each poll reads each residence's device list once, so a home with 50 devices needs one request per poll, not 50. If a list cannot be read, its devices keep what Home shows until the next poll, and no device is read on its own in that poll; after 3 polls in a row the log warns once. While Home shows No Response for a device, polls run every `pollInterval` seconds even when the WebSocket is connected. An accessory kept from the cache whose device was in no list at startup is read on its own when every list was read. A device that has left its residence's list is not read on its own; its state is used again as soon as a list has it.
 6. Leviton's status reads can return a device's old state for a while after a change (the single-device read for about 30 seconds), with a timestamp that does not show it. For 60 seconds after a WebSocket update or a HomeKit write that Leviton confirmed, a status read that disagrees with it is dropped, so a stale read cannot undo the change; the device is read once more just after those 60 seconds, so a real change whose WebSocket update was missed shows at most about a minute late. A read for a device with a HomeKit write still running is dropped too, a read after a failed write is accepted when it shows what the write asked for, and a power or level that is not valid is never applied. With `loglevel: debug`, each dropped read logs `Ignored status read for …`.
 7. Each close line says how long the connection lasted, for example `WebSocket closed: 1006 (connection dropped) after 3h 12m`. Each connection looks up every address of `my.leviton.com`. If Leviton's load balancer addresses differ from the last connection, the plugin logs `Load balancer addresses changed: 203.0.113.21, 203.0.113.22 (was 203.0.113.10, 203.0.113.11)` and connects to the new addresses. With `loglevel: debug`, each connection also logs `WebSocket server: <address> (DNS: <addresses>)`.
 
@@ -232,9 +232,24 @@ The plugin tells the cloud's messages from the switch's by their fields. A cloud
 
 The time after `HomeKit` runs from the start of the write to Leviton's answer, or to the WebSocket update that confirmed it, whichever came first. `Delivery` is the time from Leviton's `lastUpdated` on the change to the moment the plugin received it. The plugin leaves `Delivery` out when that time is missing, negative, or over 60 seconds. Echoes of a HomeKit write within 5 seconds are not logged again. A change that the switch reports as its own, such as a paddle press or its timer, is always logged, and so is every later change that the switch reports, until the next HomeKit write.
 
-### Last Known State
+### When Home Shows No Response
 
-Homebridge keeps every accessory, with its last state, in its own cache, so accessories appear right away at startup and keep their last state if Leviton cannot be reached. Older versions of the plugin also wrote `.homebridge-myleviton-state.json` in the Homebridge storage directory; it was not needed, and the plugin now deletes it at startup.
+Home shows a device's state only while the plugin knows that it is current. Otherwise it shows No Response, so an old state never looks like a live one and an automation does not act on it. The accessory, its room, its scenes and its automations stay as they are.
+
+| Home shows No Response | Until |
+|---|---|
+| After Homebridge starts, for every device | Leviton reports the device, normally within a few seconds |
+| After a start with a password that Leviton rejects, or with settings that are not valid | The settings are fixed and Homebridge is restarted, or Leviton accepts the password at a later try |
+| When the WebSocket is down and no read of the device has worked for about 4 minutes | The device is read again |
+| When a device is missing from your My Leviton account | It is back, or its accessory is removed |
+| After a change from HomeKit that failed | The device is read again, normally 3 seconds later |
+| For a motion sensor, when Leviton has not said whether there is motion | Leviton reports it |
+
+The time is 4 minutes, or two polls while the WebSocket is down (`pollInterval`) if that is longer. It runs from the last thing the WebSocket received or the last read of the device, whichever is later. A brief drop, a reconnect, a token refresh and single failed polls therefore do not show in Home. While the WebSocket is down and polling works, every value stays current. When the WebSocket comes back after a longer outage, a device shows its state once it has been read again.
+
+A device that disappears from its residence's list while Homebridge runs shows No Response after the same 4 minutes, so one list that leaves it out by mistake changes nothing.
+
+Homebridge keeps every accessory in its own cache. Older versions of the plugin also wrote `.homebridge-myleviton-state.json` in the Homebridge storage directory; it was not needed, and the plugin now deletes it at startup.
 
 ### Connectivity Sensor (optional)
 
@@ -243,7 +258,7 @@ When `connectivitySensor` is enabled, the plugin publishes a dedicated HomeKit c
 - **Contact detected** = the plugin can reach the Leviton cloud
 - **Contact not detected** = connectivity is currently lost (also reflected via `StatusFault`)
 
-State is driven by two signals combined with **OR** logic: the WebSocket connection callback (immediate, on authenticate/disconnect) and the polling loop, which doubles as a REST reachability heartbeat each cycle. The sensor reports **online** when the WebSocket is connected or a request that read or controlled a device succeeded recently: within twice the connected poll interval, at most 4 minutes (the default), and never less than two polls while the WebSocket is down. A sign-in alone does not count. This means a brief WebSocket drop and reconnect does not flip the sensor, and a real outage turns it offline within about 4 minutes. Transitions are logged (`connectivity lost` / `connectivity restored`) so you can alert or build Home automations on loss of connectivity. Disabling the option removes the sensor on the next restart.
+State is driven by two signals combined with **OR** logic: the WebSocket connection callback (immediate, on authenticate/disconnect) and the polling loop, which doubles as a REST reachability heartbeat each cycle. The sensor reports **online** while the WebSocket is connected, and for a while after it last received something or after a request that read or controlled a device last succeeded: twice the connected poll interval, at most 4 minutes (the default), and never less than two polls while the WebSocket is down. A sign-in alone does not count. This means a brief WebSocket drop and reconnect does not flip the sensor, and a real outage turns it offline within about 4 minutes. After a restart it has the same time to connect, so a restart does not flip it either; if Leviton cannot be reached or rejects the password, it then reports offline. The sensor itself never shows No Response, and it reports offline at once when the plugin's settings are not valid. Transitions are logged (`connectivity lost` / `connectivity restored`) so you can alert or build Home automations on loss of connectivity. Disabling the option removes the sensor on the next restart.
 
 ### PagerDuty Signals (optional)
 
@@ -257,7 +272,7 @@ Each condition below then opens a PagerDuty alert while it is present, and resol
 
 | Signal | Severity | Active when |
 | --- | --- | --- |
-| `cloud-offline` | critical | The connectivity check has reported the Leviton cloud unreachable for 5 minutes. With default settings the check reports it about 4 minutes after the last successful device request, so a page comes about 9 minutes into an outage |
+| `cloud-offline` | critical | The connectivity check has reported the Leviton cloud unreachable for 5 minutes. With default settings the check reports it about 4 minutes after the last contact with Leviton, so a page comes about 9 minutes into an outage |
 | `auth-failed` | critical | Leviton rejected the sign-in or account access, at startup or on a token refresh |
 
 How the signals behave:
@@ -386,6 +401,8 @@ Debug logs show:
 - Characteristic set operations
 - Status reads dropped because a newer WebSocket update arrived (`Ignored status read for …`)
 
+No log line shows the ids of your account, your person record or your residences. The log numbers accounts and residences instead, in the order that Leviton lists them, and shows `***` for an id in a request address. Device names and device numbers do appear.
+
 ### Common Issues
 
 #### "No devices found"
@@ -414,6 +431,12 @@ While Leviton rejects the email and password, sign-in is tried again after 1 min
 - Check firewall allows `wss://my.leviton.com`
 - If frequent, check internet stability
 
+#### Devices show No Response
+
+1. Look for `Could not sign in`, `rejected the sign-in` or `Could not read the device list` in the log
+2. Check that the My Leviton app works
+3. See [When Home Shows No Response](#when-home-shows-no-response) for each case
+
 #### Devices show wrong state
 
 1. Control device from My Leviton app to sync
@@ -437,7 +460,7 @@ While Leviton rejects the email and password, sign-in is tried again after 1 min
 | Feature | Description |
 |---------|-------------|
 | **Automatic Retry** | Transient network/5xx errors retried with exponential backoff (auth/429 surface immediately) |
-| **Self-Healing Startup** | Discovery retries with backoff after a transient boot-time outage |
+| **Self-Healing Startup** | Discovery retries with backoff after a transient boot-time outage, also when only part of the account loaded |
 | **Rate Limiting** | 300 writes/minute to prevent API throttling |
 | **Response Caching** | 2-second TTL reduces redundant API calls |
 | **Request Deduplication** | Identical concurrent requests share one API call |
@@ -452,7 +475,7 @@ While Leviton rejects the email and password, sign-in is tried again after 1 min
 On shutdown, the plugin:
 - Closes all WebSocket connections
 - Clears all timers and intervals
-- Saves device state to disk
+- Fails HomeKit changes that are still waiting, so none is reported as done
 
 ---
 

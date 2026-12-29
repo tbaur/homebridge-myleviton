@@ -56,7 +56,7 @@ import { LevitonDecoraSmartPlatform, registerPlatform } from '../../src/platform
 import type { LevitonConfig } from '../../src/types'
 import { FAKE_EMAIL, FAKE_PASSWORD, FakeLeviton, placeholderDevice, startFakeLeviton } from '../support/fake-leviton'
 import type { FakeAccount } from '../support/fake-leviton'
-import { HAP_STATUS, createHomebridgeDouble, fakeHap, homekitWrite, serviceOf } from '../support/homebridge-double'
+import { HAP_STATUS, createHomebridgeDouble, fakeHap, homekitRead, homekitWrite, serviceOf } from '../support/homebridge-double'
 import type { HomebridgeDouble } from '../support/homebridge-double'
 import { waitFor } from '../support/wait-for'
 
@@ -251,6 +251,38 @@ describe('platform against the fake Leviton server', () => {
     }
   })
 
+  it('writes no person, account or residence id to the log, at any level', async () => {
+    fake.userId = 770001
+    fake.accounts = [
+      { id: 880001, primaryResidenceId: 990001, residenceIds: [990001, 990002] },
+      { id: 880002, primaryResidenceId: null, residenceIds: [] },
+      { id: 880003, primaryResidenceId: 990003, residenceIds: [990003] },
+      { id: 880004, primaryResidenceId: 990004, residenceIds: [990004] },
+    ]
+    fake.setResidence(1001, 990001)
+    fake.setResidence(1002, 990002)
+    const refusal = { status: 404, body: JSON.stringify({ error: { statusCode: 404, message: 'No access to 880004 or 990003', code: 'NOT_FOUND' } }) }
+    const DEBUG: LevitonConfig = { ...CONFIG, loglevel: 'debug' }
+    await startPlatform(DEBUG)
+    // A restart in which each kind of request fails for one of them, so a warning names it.
+    fake.failNext('account', { ...refusal, path: '/api/ResidentialAccounts/880004' })
+    fake.failNext('residences', { ...refusal, path: '/api/ResidentialAccounts/880003/residences' })
+    fake.failNext('devices', { ...refusal, path: '/api/Residences/990002/iotSwitches' })
+
+    const before = homebridge.lines
+    await restart(DEBUG)
+    await waitFor(() => fake.subscriptions.size === 1, 'the WebSocket')
+    fake.failNext('devices', { ...refusal, path: '/api/Residences/990001/iotSwitches' })
+    fake.dropSockets()
+    await waitFor(() => logged('info', 'Could not read the device list for'), 'the failed poll')
+
+    const text = [...before, ...homebridge.lines].map(line => line.message).join('\n')
+    expect(text).toContain('Kept 1 cached accessory')
+    expect(text).toContain('Failed to load residential account 4')
+    expect(text).toContain('Failed to load devices for residence 2')
+    expect(text).not.toMatch(/770001|88000\d|99000\d/)
+  })
+
   it('shows a change pushed over the WebSocket', async () => {
     await startPlatform()
     const on = serviceOf(homebridge.accessories, 'Zone One', 'Lightbulb').getCharacteristic(fakeHap.Characteristic.On)
@@ -364,7 +396,7 @@ describe('platform against the fake Leviton server', () => {
 
       fake.dropSockets()
 
-      await waitFor(() => logged('info', 'Could not read the device list for residence 100'), 'the failed list read')
+      await waitFor(() => logged('info', 'Could not read the device list for residence 1:'), 'the failed list read')
       await pollFinished()
       expect(zoneTwoOn().value).toBe(false)
       expect(fake.count('deviceStatus')).toBe(0)
@@ -396,7 +428,7 @@ describe('platform against the fake Leviton server', () => {
 
       fake.dropSockets()
 
-      await waitFor(() => logged('info', 'Not polling Zone Two: it is no longer in the device list for residence 100'), 'Zone Two to be skipped')
+      await waitFor(() => logged('info', 'Not polling Zone Two: it is no longer in the device list for residence 1'), 'Zone Two to be skipped')
       await pollFinished()
       expect(zoneOneOn.value).toBe(true)
       expect(fake.count('deviceStatus')).toBe(0)
@@ -592,7 +624,7 @@ describe('platform against the fake Leviton server', () => {
       expect(names()).toEqual(['Zone One', 'Zone Two'])
       expect(accessoryNamed('Zone Two').context.missingSince).toBe(mark)
       expect(readsOf(1002)).toBe(0)
-      expect(logged('warn', 'the residence list for account 10 was empty')).toBe(true)
+      expect(logged('warn', 'the residence list for account 1 was empty')).toBe(true)
     })
 
     it('stops polling, until the next startup, an unlisted device that Leviton does not know', async () => {
@@ -752,6 +784,30 @@ describe('platform against the fake Leviton server', () => {
       expect(fake.requests.some(request => request.path === '/api/Residences/101/iotSwitches')).toBe(false)
     })
 
+    it('keeps an accessory, unmarked, when its residence is now only shared with the person', async () => {
+      accountAt(0).residenceIds = [100, 101]
+      fake.setResidence(1002, 101)
+      await startPlatform()
+      accountAt(0).residenceIds = [100]
+      fake.sharedResidenceIds = [101]
+
+      await restart()
+
+      expect(names()).toEqual(['Zone One', 'Zone Two'])
+      expect(accessoryNamed('Zone Two').context.missingSince).toBeUndefined()
+      expect(logged('warn', 'a residence is shared with you directly, which the plugin does not read')).toBe(true)
+    })
+
+    it('says why it finds nothing when every residence is only shared with the person', async () => {
+      fake.accounts = []
+      fake.sharedResidenceIds = [101]
+
+      new LevitonDecoraSmartPlatform(homebridge.log, CONFIG, homebridge.api)
+      await homebridge.launch()
+
+      expect(logged('warn', 'Every residence is shared with you directly, which the plugin does not read')).toBe(true)
+    })
+
     it('sets up cached accessories when every residence lists no devices', async () => {
       await startPlatform()
       fake.failNext('devices', { status: 200, body: '[]' })
@@ -845,6 +901,20 @@ describe('platform against the fake Leviton server', () => {
     function writesTo(deviceId: number) {
       return fake.requests.filter(request => request.route === 'setDevice' && request.path.endsWith(`/${deviceId}`))
     }
+
+    it('answers No Response to a read until Leviton has reported the device in this run', async () => {
+      fake.setDeviceState(1002, { power: 'ON' })
+      await startPlatform()
+      await expect(homekitRead(zoneTwoOn())).resolves.toBe(true)
+      fake.failNext('login', { delayMs: 400, passThrough: true })
+
+      const launching = restartWithoutWaiting()
+      fake.setDeviceState(1002, { power: 'OFF' })
+      await expect(homekitRead(zoneTwoOn())).rejects.toBe(HAP_STATUS.SERVICE_COMMUNICATION_FAILURE)
+      await launching
+
+      await expect(homekitRead(zoneTwoOn())).resolves.toBe(false)
+    })
 
     it('sends a write that arrives while sign-in is still running, with no extra sign-in', async () => {
       await startPlatform()

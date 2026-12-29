@@ -1732,9 +1732,22 @@ describe('Characteristic handlers for all device types', () => {
     jest.clearAllMocks()
   })
 
-  describe('No get handlers registered (push-based state via WebSocket + polling)', () => {
+  // A read handler that asked Leviton made Homebridge slow, so state is pushed
+  // with updateValue() from the WebSocket and polls, and a read never sends a
+  // request. The handler only decides whether the pushed value is still current.
+  describe('Get handlers answer from memory (push-based state via WebSocket + polling)', () => {
+    /** Calls the last get handler and returns what it answered before returning. */
+    const readAtOnce = (characteristic: MockCharacteristic): unknown[] | undefined => {
+      const handler = characteristic.on.mock.calls.filter((call: [string, unknown]) => call[0] === 'get').at(-1)?.[1] as
+        | ((callback: jest.Mock) => void)
+        | undefined
+      const callback = jest.fn()
+      handler?.(callback)
+      return callback.mock.calls[0] as unknown[] | undefined
+    }
+
     ALL_CONTROLLABLE_MODELS.forEach(model => {
-      it(`should NOT register a power get handler for ${model} (value set via updateValue)`, async () => {
+      it(`should answer a power read for ${model} without a request (value set via updateValue)`, async () => {
         const { mockLog, mockAPI, mockClient } = setupMocks()
         // The device list carries the state that setup shows.
         const device = { id: 'dev-1', name: 'Test Device', model, serial: 'ABC123', power: 'ON', brightness: 50 }
@@ -1742,16 +1755,44 @@ describe('Characteristic handlers for all device types', () => {
         
         const platform = new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
         const accessory = mockAccessory(device)
+        const onChar = mockCharacteristic()
+        const service = mockService()
+        service.getCharacteristic = jest.fn((type: string) => (type === 'On' ? onChar : mockCharacteristic()))
+        accessory.getService = jest.fn(() => service)
         platform.configureAccessory(accessory)
+        expect(readAtOnce(onChar)).toEqual([expect.any(Error)]) // Leviton has not reported it yet
         
         await mockAPI.emit('didFinishLaunching')
+        onChar.value = true
+
+        expect(readAtOnce(onChar)).toEqual([null, true])
+        expect(mockClient.getDeviceStatus).not.toHaveBeenCalled()
+      })
+    })
+
+    ;[...ALL_DIMMER_MODELS, ...FAN_MODELS].forEach(model => {
+      it(`should answer a brightness read for ${model} without a request (value set via updateValue)`, async () => {
+        const { mockLog, mockAPI, mockClient } = setupMocks()
+        // The device list carries the state that setup shows.
+        const device = { id: 'dev-1', name: 'Test Device', model, serial: 'ABC123', power: 'ON', brightness: 75, minLevel: 1, maxLevel: 100 }
+        mockClient.getDevices.mockResolvedValue([device])
         
-        const service = accessory.getService()
-        const onChar = service.getCharacteristic()
-        const getHandlerCalls = onChar.on.mock.calls.filter((call: [string, unknown]) => call[0] === 'get')
+        const platform = new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
+        const accessory = mockAccessory(device)
+        const levelChar = mockCharacteristic()
+        const levelType = FAN_MODELS.includes(model) ? 'RotationSpeed' : 'Brightness'
+        const service = mockService()
+        service.getCharacteristic = jest.fn((type: string) => (type === levelType ? levelChar : mockCharacteristic()))
+        accessory.getService = jest.fn(() => service)
+        platform.configureAccessory(accessory)
+        expect(readAtOnce(levelChar)).toEqual([expect.any(Error)]) // Leviton has not reported it yet
         
-        // No get handlers should be registered — state is pushed via updateValue()
-        expect(getHandlerCalls.length).toBe(0)
+        await mockAPI.emit('didFinishLaunching')
+        levelChar.value = 75
+
+        expect(readAtOnce(levelChar)).toEqual([null, 75])
+        // The initial value comes from the device list, with no status request
+        expect(mockClient.getDeviceStatus).not.toHaveBeenCalled()
       })
     })
   })
@@ -1786,35 +1827,6 @@ describe('Characteristic handlers for all device types', () => {
           { signal: expect.any(AbortSignal), canRetry: expect.any(Function), attemptTimeoutMs: 2500, maxAttempts: 5, onAttempt: expect.any(Function) },
         )
         expect(callback).toHaveBeenCalledWith()
-      })
-    })
-  })
-
-  describe('Brightness characteristic for dimmers and fan (no get handler)', () => {
-    const modelsWithBrightness = [...ALL_DIMMER_MODELS, ...FAN_MODELS]
-    
-    modelsWithBrightness.forEach(model => {
-      it(`should NOT register brightness get handler for ${model} (value set via updateValue)`, async () => {
-        const { mockLog, mockAPI, mockClient } = setupMocks()
-        // The device list carries the state that setup shows.
-        const device = { id: 'dev-1', name: 'Test Device', model, serial: 'ABC123', power: 'ON', brightness: 75, minLevel: 1, maxLevel: 100 }
-        mockClient.getDevices.mockResolvedValue([device])
-        
-        const platform = new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
-        const accessory = mockAccessory(device)
-        platform.configureAccessory(accessory)
-        
-        await mockAPI.emit('didFinishLaunching')
-        
-        const service = accessory.getService()
-        const brightnessChar = service.getCharacteristic()
-        
-        // No get handlers should be registered — state is pushed via updateValue()
-        const getHandlerCalls = brightnessChar.on.mock.calls.filter((call: [string, unknown]) => call[0] === 'get')
-        expect(getHandlerCalls.length).toBe(0)
-        
-        // The initial value comes from the device list, with no status request
-        expect(mockClient.getDeviceStatus).not.toHaveBeenCalled()
       })
     })
   })
@@ -3164,14 +3176,14 @@ describe('device list reads in polls', () => {
     expect(warnings()).toHaveLength(0)
     await internals.pollDevices()
     expect(warnings()).toHaveLength(1)
-    expect(String(warnings()[0]?.[0])).toContain('Could not read the device list for residence 100 in 3 polls in a row')
+    expect(String(warnings()[0]?.[0])).toContain('Could not read the device list for residence 1 in 3 polls in a row')
     await internals.pollDevices()
     expect(warnings()).toHaveLength(1)
     expect(mockClient.getDeviceStatus).not.toHaveBeenCalled()
 
     mockClient.getDevices.mockResolvedValue([{ id: 'dev-1', power: 'ON' }])
     await internals.pollDevices()
-    expect(mockLog).toHaveBeenCalledWith(expect.stringContaining('The device list for residence 100 can be read again'))
+    expect(mockLog).toHaveBeenCalledWith(expect.stringContaining('The device list for residence 1 can be read again'))
   })
 })
 

@@ -16,7 +16,7 @@ import { promises as dnsPromises, type LookupAddress, type LookupOptions } from 
 import type { IncomingMessage } from 'http'
 import type { LookupFunction } from 'net'
 import WebSocket from 'ws'
-import { maskToken, createResponsePreview } from '../utils/sanitizers'
+import { maskToken } from '../utils/sanitizers'
 import { isRecord, parseTimestamp } from '../utils/validators'
 import type { WebSocketPayload, DeviceInfo, FrameSender, Logger, LoginResponse } from '../types'
 
@@ -548,7 +548,8 @@ export class LevitonWebSocket {
     try {
       parsed = JSON.parse(message)
     } catch {
-      this.logger.error(`Failed to parse WebSocket message: ${createResponsePreview(message, 100)}`)
+      // The size only: a frame can name a device or hold its details.
+      this.logger.error(`Failed to parse WebSocket message (${Buffer.byteLength(message, 'utf8')} bytes)`)
       return
     }
 

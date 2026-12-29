@@ -9,7 +9,7 @@
 - ✅ Polling safety net (30s default, configurable), one request per residence for all its devices — also refreshes motion/occupancy
 - ✅ Startup takes each device's state from the device list, with no request per device
 - ✅ Automatic retry of transient network/5xx errors with exponential backoff
-- ✅ Self-healing startup that retries discovery after a transient boot-time outage
+- ✅ Self-healing startup that retries discovery after a transient boot-time outage, also when only part of the account loaded
 - ✅ Rate limiting for write operations (300/min)
 - ✅ Response caching (2s TTL)
 - ✅ Request deduplication
@@ -18,7 +18,8 @@
 - ✅ Immediate state resync after a WebSocket reconnect
 - ✅ Circuit breaker that logs when Leviton requests start failing and recover, without stopping requests
 - ✅ Per-account isolation of circuit breaker, rate limiter, and cache
-- ✅ Accessories and their last state come from Homebridge's own cache at startup
+- ✅ Accessories come from Homebridge's own cache at startup, and show No Response until Leviton reports their state
+- ✅ No Response instead of an old state once Leviton has been out of reach for about 4 minutes
 - ✅ Optional cloud-connectivity status sensor (HomeKit contact sensor)
 - ✅ Optional homebridge-pagerduty signals (`cloud-offline` and `auth-failed`)
 - ✅ Optional diagnostics subsystem (health heartbeat, boot/shutdown snapshots, one warning when health becomes degraded — logs/JSON only)

@@ -93,7 +93,8 @@ The main Homebridge platform implementation.
 // Lifecycle
 constructor(log, config, api)     // Initialize platform
 initialize()                       // Called on didFinishLaunching
-saveDeviceStates()                // Called on shutdown
+rediscover()                      // Runs discovery again after a partial one
+cleanup()                         // Called on shutdown
 
 // Device Management
 discoverDevices()                 // Discover devices from API
@@ -107,9 +108,11 @@ setupFanService(accessory, device)
 setupBasicService(accessory, device, ServiceType)
 setupMotionDimmerService(accessory, device)
 
-// Characteristic Handlers (set only — state pushed via updateValue)
+// Characteristic Handlers (state is pushed via updateValue; reads are answered from memory)
 createPowerSetter(device)
-createBrightnessSetter(device)
+createLevelSetter(device)
+answerReads(characteristic, device, field)  // The value, or No Response when it is not current
+isStateCurrent(deviceId, field)   // Whether Leviton reported it in this run and recently enough
 
 // Real-time Updates
 handleWebSocketUpdate(payload)    // WebSocket update handler
@@ -285,19 +288,24 @@ Fans go in `FAN_MODELS` and motion sensor dimmers in `MOTION_DIMMER_MODELS`. A d
 private async setupNewService(accessory: PlatformAccessory, device: DeviceInfo, readStatus = true): Promise<void> {
   const serviceName = this.getHapDeviceName(device)
   const existingService = this.getServiceOfType(accessory, hap.Service.NewType)
-  const fallbackStatus = existingService ? this.getCurrentServiceStatus(existingService) : undefined
-  const status = await this.getStatus(device, fallbackStatus, readStatus)
+  const cachedStatus = existingService ? this.getCurrentServiceStatus(existingService) : undefined
+  const status = await this.getStatus(device, cachedStatus, readStatus)
   const service = existingService || accessory.addService(hap.Service.NewType, serviceName)
   this.syncServiceName(service, serviceName)
 
-  // No 'get' handler — value kept current by WebSocket + polling via updateValue()
+  // Reads are answered from memory: the value is kept current by WebSocket + polling via updateValue()
   const char = service.getCharacteristic(hap.Characteristic.X)
-  char.removeAllListeners('get')
+  this.answerReads(char, device, 'x')
   char.removeAllListeners('set')
   char.on('set', this.createXSetter(device))
-  char.updateValue(status.x)
+  // Only what Leviton reported: never push a default for a part that is not known
+  if (status.x !== undefined) {
+    char.updateValue(status.x)
+  }
 }
 ```
+
+Add the new part to `StateField` and `noteStateReport()`, and the service to `attachCachedReadHandlers()` and `attachCachedWriteHandlers()`, which cover an accessory from the cache until discovery has run.
 
 3. **Route the new service type** in `setupService()` in `src/platform.ts`. Also add it to `DeviceType` in `src/types/index.ts` and to `deviceTypeForModel()` in `src/platform/device-models.ts`, which diagnostics use to count devices by type.
 

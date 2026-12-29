@@ -135,8 +135,13 @@ const PUSH_TRUST_WINDOW_MS = 60_000;
 // need to catch the rare missed message.
 const DEFAULT_CONNECTED_POLL_INTERVAL_SEC = 120;
 // The connectivity sensor (and the cloud-offline signal) treat the cloud as
-// reachable for at most this long after the last successful device request.
+// reachable for at most this long after the last contact with it.
 const MAX_REACHABILITY_WINDOW_SEC = 240;
+// HomeKit gets a device's last reported state for this long after the last
+// contact, then No Response. With the default intervals that is when the
+// connectivity sensor reports the outage. Shorter intervals do not shorten it:
+// a burst of failures lasts minutes, and Home should not flicker through one.
+const STATE_WINDOW_SEC = 240;
 const CHANGE_SOURCE_LABELS = {
     atSwitch: 'At switch',
     switchCommand: 'Switch applied command',
@@ -222,6 +227,23 @@ function upperCaseStrings(value) {
         return [];
     }
     return value.filter((item) => typeof item === 'string').map(item => item.toUpperCase());
+}
+/** True when both lists hold the same devices, in any order. */
+function sameDeviceIds(one, other) {
+    const ids = new Set(one.map(device => String(device.id)));
+    return ids.size === new Set(other.map(device => String(device.id))).size && other.every(device => ids.has(String(device.id)));
+}
+/**
+ * True for a failed discovery request that can work later: no answer, a server
+ * error, too many requests or an answer that cannot be read. A 401 or 403 with
+ * a session that just worked, or a 404, is Leviton's answer about that account
+ * or residence, and stays the same.
+ */
+function isWorthRetrying(error) {
+    if (!(error instanceof errors_1.LevitonError) || error.httpStatus === undefined) {
+        return true;
+    }
+    return error.httpStatus >= 500 || error.httpStatus === 429;
 }
 /** The file older versions saved device states to, in the Homebridge storage directory. */
 const LEGACY_STATE_FILE_NAME = '.homebridge-myleviton-state.json';
@@ -316,6 +338,11 @@ class LevitonDecoraSmartPlatform {
     // Set when discovery is refused (401/403) after a successful sign-in, so that
     // sign-in alone does not clear the auth-failed signal at each retry.
     isAccountAccessRefused = false;
+    // Retries of a startup that loaded only part of the account.
+    rediscoveryTimer = null;
+    rediscoveryAttempt = 0;
+    /** Devices the current WebSocket is subscribed to. */
+    subscribedDevices = [];
     // Set once the account has loaded in this run. Until then, whether Leviton
     // refuses the account is unknown, so a sign-in that works does not clear
     // auth-failed: that would resolve a page the previous run left open.
@@ -338,6 +365,19 @@ class LevitonDecoraSmartPlatform {
      * its list was requested. Setup uses it instead of reading each device.
      */
     discoveredStates = new Map();
+    /**
+     * When Leviton last reported each part of a device's state in this run, by
+     * device id. HomeKit reads a part that is not here, or that has become too
+     * old, as No Response (see {@link isStateCurrent}).
+     */
+    stateReports = new Map();
+    /** When a device was first missing from its residence's list, until something reports it again. */
+    unlistedSince = new Map();
+    /**
+     * Numbers for the accounts and residences that the log names, in the order
+     * they were first seen. Their ids identify the user, so they are not logged.
+     */
+    logNumbers = { account: new Map(), residence: new Map() };
     // Startup retry
     initRetryTimer = null;
     initAttempt = 0;
@@ -345,6 +385,9 @@ class LevitonDecoraSmartPlatform {
     // Optional cloud-connectivity status sensor
     connectivityService = null;
     isCloudOnline = true;
+    // Runs once, a reachability window after launch, so a restored sensor reports
+    // an outage that was already there when Homebridge started.
+    connectivityStartupTimer = null;
     // Optional homebridge-pagerduty signals (off unless pagerdutySignals is true)
     signals = null;
     hasLoggedPagerDutySupport = false;
@@ -398,6 +441,8 @@ class LevitonDecoraSmartPlatform {
     discoveryComplete = false;
     wsPushConnected = false;
     lastRestReachabilityAt = null;
+    // When the WebSocket last received something, set when it disconnects.
+    lastPushContactAt = null;
     constructor(homebridgeLog, config, api) {
         this.config = config;
         this.api = api;
@@ -447,6 +492,7 @@ class LevitonDecoraSmartPlatform {
         api.on('didFinishLaunching', async () => {
             try {
                 this.signals?.start();
+                this.watchConnectivityFromLaunch();
                 await this.initialize();
                 if (this.discoveryComplete) {
                     this.startDiagnostics();
@@ -562,19 +608,59 @@ class LevitonDecoraSmartPlatform {
         }, delayMs);
     }
     /**
+     * Schedules another discovery after one that loaded only part of the account
+     * (or no devices at all). Without it, the devices of a residence that failed
+     * once would have no live updates, or not be in HomeKit, until a restart.
+     * Only one is ever queued at a time.
+     */
+    scheduleRediscovery(reason = 'Part of your My Leviton account did not load') {
+        if (this.isShuttingDown || this.rediscoveryTimer) {
+            return;
+        }
+        const delay = Math.min(INITIAL_INIT_RETRY_MS * Math.pow(2, this.rediscoveryAttempt), MAX_INIT_RETRY_MS);
+        const message = `${reason}: trying again in ${Math.round(delay / 1000)} seconds`;
+        if (this.rediscoveryAttempt === 0) {
+            this.log.info(message);
+        }
+        else {
+            this.log.debug(message);
+        }
+        this.rediscoveryAttempt++;
+        this.rediscoveryTimer = setTimeout(() => {
+            this.rediscoveryTimer = null;
+            void this.rediscover();
+        }, delay);
+    }
+    /** Runs discovery again while the platform keeps working with what it has. */
+    async rediscover() {
+        try {
+            await this.discoverAndSetup(true);
+        }
+        catch (err) {
+            this.log.debug(`Could not load the rest of the My Leviton account: ${(0, sanitizers_1.sanitizeError)(err)}`);
+            this.scheduleRediscovery();
+        }
+    }
+    /**
      * Performs device discovery and accessory setup. Throws on failure so the
      * caller can decide whether to retry.
+     *
+     * @param isRetry True when an earlier discovery already set up part of the
+     *   account. It uses the current session, and logs only what is new.
      */
-    async discoverAndSetup() {
-        this.log.info('Starting My Leviton Decora Smart platform...');
+    async discoverAndSetup(isRetry = false) {
+        const logStep = (message) => isRetry ? this.log.debug(message) : this.log.info(message);
+        logStep('Starting My Leviton Decora Smart platform...');
         this.logPagerDutySupport();
         try {
             // Clean up any duplicate cache entries before processing
             // This is defensive - duplicates can occur due to race conditions in older versions
             this.deduplicateAccessories();
-            const { devices, residenceId, isComplete, incompleteReasons } = await this.discoverDevices();
+            const { devices, residenceId, isComplete, incompleteReasons, hasFailedRequest } = await this.discoverDevices(isRetry);
             this.unconfirmedDeviceIds.clear();
-            this.unpolledDeviceIds.clear();
+            if (!isRetry) {
+                this.unpolledDeviceIds.clear();
+            }
             this.residenceId = residenceId;
             // Discovery succeeded — we just reached the cloud. Set up the optional
             // connectivity sensor and mark it online before processing devices.
@@ -582,14 +668,20 @@ class LevitonDecoraSmartPlatform {
             this.lastRestReachabilityAt = Date.now();
             this.recomputeCloudConnectivity(true);
             if (devices.length === 0) {
-                this.log.error('No devices found in your My Leviton account');
+                if (isRetry) {
+                    this.log.debug('Still no devices in your My Leviton account');
+                }
+                else {
+                    this.log.error('No devices found in your My Leviton account');
+                }
                 // Cached accessories still get their HomeKit handlers and are kept: an
                 // empty answer is never taken as proof that every device is gone.
                 const reasons = incompleteReasons.length > 0 ? incompleteReasons : ['Leviton listed no devices for your account'];
-                await this.handleUnlistedAccessories(devices, false, reasons);
+                await this.handleUnlistedAccessories(devices, false, reasons, isRetry);
                 this.discoveryComplete = true;
                 this.startDiagnostics();
                 this.startPolling();
+                this.scheduleRediscovery('Leviton listed no devices');
                 return;
             }
             // Get exclusion lists
@@ -638,6 +730,7 @@ class LevitonDecoraSmartPlatform {
                     this.api.updatePlatformAccessories([existingAccessory]);
                     // Setup service handlers (deferred from configureAccessory)
                     await this.setupService(existingAccessory);
+                    this.unpolledDeviceIds.delete(String(device.id));
                     cachedCount++;
                 }
                 else {
@@ -646,19 +739,32 @@ class LevitonDecoraSmartPlatform {
                     newDevices++;
                 }
             }
-            const removedCount = await this.handleUnlistedAccessories(devices, isComplete, incompleteReasons);
+            const removedCount = await this.handleUnlistedAccessories(devices, isComplete, incompleteReasons, isRetry);
             this.lastCloudDeviceCount = devices.length;
             this.lastStatelessCount = statelessCount;
             this.lastExcludedCount = excludedCount;
             const controllableCount = devices.length - excludedCount - statelessCount;
             const removedText = removedCount > 0 ? `, ${removedCount} removed` : '';
-            this.log.info(`Found ${devices.length} Leviton devices: ${controllableCount} controllable (${cachedCount} cached, ${newDevices} new), ${statelessCount} stateless skipped, ${excludedCount} excluded by config${removedText}`);
+            const summary = `Found ${devices.length} Leviton devices: ${controllableCount} controllable (${cachedCount} cached, ${newDevices} new), ${statelessCount} stateless skipped, ${excludedCount} excluded by config${removedText}`;
+            // A retry that is still missing the same part of the account has no news.
+            if (isRetry && hasFailedRequest && newDevices === 0) {
+                this.log.debug(summary);
+            }
+            else {
+                this.log.info(summary);
+            }
             // Start polling
             this.startPolling();
             this.discoveryComplete = true;
             this.lastRestReachabilityAt = Date.now();
             this.startDiagnostics();
-            this.log.info('Platform ready');
+            logStep('Platform ready');
+            if (hasFailedRequest) {
+                this.scheduleRediscovery();
+            }
+            else {
+                this.rediscoveryAttempt = 0;
+            }
         }
         finally {
             // Later setups (and polls) read Leviton, not this discovery's records.
@@ -666,21 +772,45 @@ class LevitonDecoraSmartPlatform {
         }
     }
     /**
-     * Discovers devices from Leviton API
+     * The number the log uses for an account or residence, from 1 in the order
+     * they were first seen.
      */
-    async discoverDevices() {
+    logNumber(kind, id) {
+        const numbers = this.logNumbers[kind];
+        const key = String(id);
+        const known = numbers.get(key);
+        if (known !== undefined) {
+            return known;
+        }
+        const next = numbers.size + 1;
+        numbers.set(key, next);
+        return next;
+    }
+    /**
+     * Discovers devices from Leviton API
+     *
+     * @param isRetry True after an earlier discovery that loaded only part of
+     *   the account: it uses the current session, and what it cannot load now
+     *   but the earlier one did stays polled and subscribed.
+     */
+    async discoverDevices(isRetry = false) {
         const debugLog = (msg) => this.log.debug(msg);
+        const logStep = (msg) => isRetry ? this.log.debug(msg) : this.log.info(msg);
+        // A retry fails for the same reason again and again: the log says it once.
+        const warn = (msg) => isRetry ? this.log.debug(msg) : this.log.warn(msg);
         // Login
-        this.log.info('Connecting to My Leviton...');
-        const loginResponse = await this.signIn(debugLog);
+        logStep('Connecting to My Leviton...');
+        const loginResponse = isRetry ? await this.currentSession() : await this.signIn(debugLog);
         // Usable from here on: writes to cached accessories can go through even if
         // the rest of discovery fails and is retried.
-        this.setLoginResponse(loginResponse);
+        if (!isRetry) {
+            this.setLoginResponse(loginResponse);
+        }
         const token = loginResponse.id;
         const personId = loginResponse.userId;
-        this.log.info('Authentication successful');
+        logStep('Authentication successful');
         // Get residential permissions — iterate all accounts/residences and merge devices.
-        this.log.info('Loading residence information...');
+        logStep('Loading residence information...');
         const permissions = await this.client.getResidentialPermissions(personId, token, debugLog);
         if (this.isAccountAccessRefused || !this.hasLoadedAccount) {
             this.isAccountAccessRefused = false;
@@ -690,7 +820,7 @@ class LevitonDecoraSmartPlatform {
         if (!permissions.length) {
             throw new Error('No residential permissions found');
         }
-        this.log.info('Discovering devices...');
+        logStep('Discovering devices...');
         const deviceById = new Map();
         let residenceId = '';
         // Why a device missing from this discovery might only be missing from
@@ -698,29 +828,39 @@ class LevitonDecoraSmartPlatform {
         // a usable, non-empty list, which is the only time a missing device counts
         // toward removing its accessory.
         const incomplete = [];
+        let hasFailedRequest = false;
+        let hasSharedResidence = false;
         const residenceIds = new Set();
         for (const permission of permissions) {
             const accountId = permission.residentialAccountId;
             if (!accountId) {
-                // A permission on a single shared residence has no account. Its devices
-                // have never been read, so no cached accessory depends on it. One that
-                // names nothing at all is a malformed answer.
-                if (!permission.residenceId) {
+                // A permission on a single shared residence has no account, and its
+                // devices are not read. One of them may have a cached accessory from
+                // when the person had the whole account, so a device missing from the
+                // other lists is not proof that it is gone. A permission that names
+                // nothing at all is a malformed answer.
+                if (permission.residenceId) {
+                    hasSharedResidence = true;
+                }
+                else {
                     incomplete.push('a residential permission named no account or residence');
                 }
                 continue;
             }
+            // The account's number, not its id, which identifies the user.
+            const accountName = `account ${this.logNumber('account', accountId)}`;
             let account;
             try {
                 account = await this.client.getResidentialAccount(accountId, token, debugLog);
             }
             catch (err) {
-                incomplete.push(`residential account ${accountId} did not load`);
-                this.log.warn(`Failed to load residential account ${accountId}: ${(0, sanitizers_1.sanitizeError)(err)}`);
+                hasFailedRequest ||= isWorthRetrying(err);
+                incomplete.push(`residential ${accountName} did not load`);
+                warn(`Failed to load residential ${accountName}: ${(0, sanitizers_1.sanitizeError)(err)}`);
                 continue;
             }
             if (!account.id) {
-                incomplete.push(`Leviton's answer for residential account ${accountId} had no account id`);
+                incomplete.push(`Leviton's answer for residential ${accountName} had no account id`);
                 continue;
             }
             const accountResidences = new Set();
@@ -730,10 +870,11 @@ class LevitonDecoraSmartPlatform {
             try {
                 const residences = await this.client.getResidences(account.id, token, debugLog);
                 if (!Array.isArray(residences)) {
-                    incomplete.push(`the residence list for account ${accountId} was not a list`);
+                    hasFailedRequest = true;
+                    incomplete.push(`the residence list for ${accountName} was not a list`);
                 }
                 else if (residences.length === 0) {
-                    incomplete.push(`the residence list for account ${accountId} was empty`);
+                    incomplete.push(`the residence list for ${accountName} was empty`);
                 }
                 else {
                     const listed = new Set();
@@ -742,11 +883,11 @@ class LevitonDecoraSmartPlatform {
                             listed.add(String(residence.id));
                         }
                         else {
-                            incomplete.push(`the residence list for account ${accountId} had an entry with no id`);
+                            incomplete.push(`the residence list for ${accountName} had an entry with no id`);
                         }
                     }
                     if (account.primaryResidenceId && !listed.has(String(account.primaryResidenceId))) {
-                        incomplete.push(`the residence list for account ${accountId} left out its primary residence`);
+                        incomplete.push(`the residence list for ${accountName} left out its primary residence`);
                     }
                     for (const id of listed) {
                         accountResidences.add(id);
@@ -754,30 +895,40 @@ class LevitonDecoraSmartPlatform {
                 }
             }
             catch (err) {
-                incomplete.push(`the residence list for account ${accountId} did not load`);
-                this.log.warn(`Could not list all residences for account ${accountId}: ${(0, sanitizers_1.sanitizeError)(err)}`);
+                hasFailedRequest ||= isWorthRetrying(err);
+                incomplete.push(`the residence list for ${accountName} did not load`);
+                warn(`Could not list all residences for ${accountName}: ${(0, sanitizers_1.sanitizeError)(err)}`);
             }
             if (accountResidences.size === 0) {
-                incomplete.push(`account ${accountId} has no residences`);
-                this.log.warn(`No residences found for account ${accountId}: skipping it`);
+                incomplete.push(`${accountName} has no residences`);
+                warn(`No residences found for ${accountName}: skipping it`);
                 continue;
             }
             for (const id of accountResidences) {
                 residenceIds.add(id);
             }
         }
+        if (hasSharedResidence) {
+            incomplete.push('a residence is shared with you directly, which the plugin does not read');
+        }
         this.discoveredStates.clear();
         const deviceResidence = new Map();
+        const listedResidenceIds = new Set();
         for (const rid of residenceIds) {
+            const residenceName = `residence ${this.logNumber('residence', rid)}`;
             try {
                 const requestedAt = Date.now();
                 const residenceDevices = await this.client.getDevices(rid, token, debugLog);
                 if (!Array.isArray(residenceDevices)) {
-                    incomplete.push(`the device list for residence ${rid} was not a list`);
+                    hasFailedRequest = true;
+                    incomplete.push(`the device list for ${residenceName} was not a list`);
                     continue;
                 }
                 if (residenceDevices.length === 0) {
-                    incomplete.push(`residence ${rid} has no devices in My Leviton (if you no longer use it, delete it in the My Leviton app)`);
+                    incomplete.push(`${residenceName} has no devices in My Leviton (if you no longer use it, delete it in the My Leviton app)`);
+                }
+                else {
+                    listedResidenceIds.add(rid);
                 }
                 for (const device of residenceDevices) {
                     // A deleted device can still be listed; it is treated as gone.
@@ -787,7 +938,7 @@ class LevitonDecoraSmartPlatform {
                     // A serial that is only spaces counts as missing: the accessory's
                     // identity comes from it, so a blank one would look like a new device.
                     if (!device?.id || !normalizeSerial(device.serial)) {
-                        incomplete.push(`residence ${rid} listed a device with no id or serial`);
+                        incomplete.push(`${residenceName} listed a device with no id or serial`);
                         continue;
                     }
                     deviceById.set(String(device.id), device);
@@ -799,8 +950,9 @@ class LevitonDecoraSmartPlatform {
                 }
             }
             catch (err) {
-                incomplete.push(`the device list for residence ${rid} did not load`);
-                this.log.warn(`Failed to load devices for residence ${rid}: ${(0, sanitizers_1.sanitizeError)(err)}`);
+                hasFailedRequest ||= isWorthRetrying(err);
+                incomplete.push(`the device list for ${residenceName} did not load`);
+                warn(`Failed to load devices for ${residenceName}: ${(0, sanitizers_1.sanitizeError)(err)}`);
             }
         }
         for (const reason of incomplete) {
@@ -808,25 +960,54 @@ class LevitonDecoraSmartPlatform {
         }
         const devices = Array.from(deviceById.values());
         if (!residenceId && deviceById.size === 0) {
-            throw new Error('No valid residence found in residential permissions');
+            throw new Error(hasSharedResidence && residenceIds.size === 0
+                ? 'Every residence is shared with you directly, which the plugin does not read'
+                : 'No valid residence found in residential permissions');
         }
-        this.pollResidenceIds = Array.from(residenceIds);
-        this.deviceResidence = deviceResidence;
         // Subscribe only to controllable, non-excluded devices (skip stateless controllers).
         const excludedModels = (this.config.excludedModels || []).map(m => m.toUpperCase());
         const excludedSerials = (this.config.excludedSerials || []).map(s => s.toUpperCase());
         const wsDevices = devices.filter(d => !this.isDeviceExcluded(d, excludedModels, excludedSerials) && !(0, device_models_1.isStatelessControllerModel)(d.model));
+        if (isRetry && incomplete.length > 0) {
+            // This try can miss a residence that an earlier one read. Its devices stay
+            // polled and subscribed.
+            for (const rid of this.pollResidenceIds) {
+                residenceIds.add(rid);
+            }
+            for (const device of this.subscribedDevices) {
+                const rid = this.deviceResidence.get(String(device.id));
+                if (rid !== undefined && !listedResidenceIds.has(rid) && !deviceById.has(String(device.id))) {
+                    wsDevices.push(device);
+                }
+            }
+            for (const [id, rid] of this.deviceResidence) {
+                if (!deviceResidence.has(id)) {
+                    deviceResidence.set(id, rid);
+                }
+            }
+        }
+        this.pollResidenceIds = Array.from(residenceIds);
+        this.deviceResidence = deviceResidence;
+        const result = { devices, residenceId, isComplete: incomplete.length === 0, incompleteReasons: incomplete, hasFailedRequest };
+        // A retry that found no other devices leaves the live socket alone.
+        if (isRetry && this.webSocket && sameDeviceIds(this.subscribedDevices, wsDevices)) {
+            return result;
+        }
         // Setup WebSocket for real-time updates. Close any socket left over from a
         // previous (failed) initialization attempt before creating a new one.
         if (this.webSocket) {
             this.webSocket.close();
             this.webSocket = null;
+            // Changes are not delivered between the two sockets, so the devices are
+            // read again once the new one is ready.
+            this.wsHasDisconnected = true;
         }
         // Homebridge may have shut down while discovery waited on Leviton; a
         // socket opened now would outlive it.
         if (this.isShuttingDown) {
-            return { devices, residenceId, isComplete: incomplete.length === 0, incompleteReasons: incomplete };
+            return result;
         }
+        this.subscribedDevices = wsDevices;
         try {
             this.webSocket = (0, websocket_1.createWebSocket)(loginResponse, wsDevices, this.handleWebSocketUpdate.bind(this), {
                 debug: (msg) => this.log.debug(msg),
@@ -845,7 +1026,7 @@ class LevitonDecoraSmartPlatform {
         catch (err) {
             this.log.warn(`WebSocket unavailable: ${(0, sanitizers_1.sanitizeError)(err)}`);
         }
-        return { devices, residenceId, isComplete: incomplete.length === 0, incompleteReasons: incomplete };
+        return result;
     }
     /**
      * Records the latest known state of a device (from a WebSocket update or a
@@ -952,6 +1133,7 @@ class LevitonDecoraSmartPlatform {
             this.log.warn(`No service found for accessory: ${accessory.displayName}`);
             return;
         }
+        this.noteStateReport(id, payload);
         // Get current state before updating
         const currentPower = primaryService.getCharacteristic(hap.Characteristic.On).value;
         const currentPowerState = currentPower ? POWER_ON : POWER_OFF;
@@ -1104,6 +1286,24 @@ class LevitonDecoraSmartPlatform {
         this.api.updatePlatformAccessories([accessory]);
     }
     /**
+     * Makes a sensor restored from the cache report an outage that was already
+     * there at launch: discovery, which sets the sensor up, only gets that far
+     * once the cloud answers. The cloud has one reachability window to answer
+     * first, so a normal restart, or a sign-in that works at the second try, does
+     * not open the sensor.
+     */
+    watchConnectivityFromLaunch() {
+        if (!this.connectivityService || this.isShuttingDown) {
+            return;
+        }
+        this.connectivityStartupTimer = setTimeout(() => {
+            this.connectivityStartupTimer = null;
+            if (!this.isCloudReachable()) {
+                this.updateConnectivity(false);
+            }
+        }, this.reachabilityWindowMs());
+    }
+    /**
      * Reflects the latest cloud-connectivity state on the status sensor.
      * No-op when the sensor is disabled.
      */
@@ -1243,14 +1443,59 @@ class LevitonDecoraSmartPlatform {
         this.log.debug(`Configuring cached accessory: ${accessory.displayName}`);
         this.accessories.push(accessory);
         // Homebridge publishes cached accessories before startup finishes. Without
-        // a handler, HAP would accept a HomeKit write and send it nowhere.
+        // handlers, HAP would answer a HomeKit read with the state from before the
+        // restart, and accept a write and send it nowhere.
         // Homebridge does not catch errors from configureAccessory, and one would
         // stop it from starting, so a cached accessory that cannot be read is logged.
         try {
+            this.attachCachedReadHandlers(accessory);
+            this.restoreConnectivitySensor(accessory);
             this.attachCachedWriteHandlers(accessory);
         }
         catch (err) {
             this.log.warn(`Could not prepare ${accessory.displayName} for HomeKit changes before startup finishes: ${(0, sanitizers_1.sanitizeError)(err)}`);
+        }
+    }
+    /**
+     * Attaches the read handlers to a cached accessory's existing services. Until
+     * Leviton reports the device, Home shows No Response for it, not its state
+     * from before the restart. That includes a run in which it never does: the
+     * settings are not valid, the password is rejected, or the device is gone.
+     */
+    attachCachedReadHandlers(accessory) {
+        const device = accessory.context?.device;
+        if (!device?.id || (0, device_models_1.isStatelessControllerModel)(device.model)) {
+            return;
+        }
+        for (const serviceType of [hap.Service.Fan, hap.Service.Lightbulb, hap.Service.Switch, hap.Service.Outlet]) {
+            const service = accessory.getService(serviceType);
+            if (!service) {
+                continue;
+            }
+            this.answerReads(service.getCharacteristic(hap.Characteristic.On), device, 'power');
+            for (const level of [hap.Characteristic.Brightness, hap.Characteristic.RotationSpeed]) {
+                if (this.serviceHasCharacteristic(service, level)) {
+                    this.answerReads(service.getCharacteristic(level), device, 'level');
+                }
+            }
+        }
+        const motionService = accessory.getService(hap.Service.MotionSensor);
+        if (motionService) {
+            this.answerReads(motionService.getCharacteristic(hap.Characteristic.MotionDetected), device, 'motion');
+        }
+    }
+    /**
+     * Keeps hold of the connectivity sensor from the cache, so it can report an
+     * outage before discovery works. With settings that are not valid the plugin
+     * never connects, so the sensor says that at once.
+     */
+    restoreConnectivitySensor(accessory) {
+        if (!accessory.context?.connectivity) {
+            return;
+        }
+        this.connectivityService = accessory.getService(hap.Service.ContactSensor) ?? null;
+        if (this.signInStoppedReason !== null) {
+            this.updateConnectivity(false);
         }
     }
     /**
@@ -1427,22 +1672,29 @@ class LevitonDecoraSmartPlatform {
      *
      * @returns Number of accessories removed
      */
-    async handleUnlistedAccessories(devices, isComplete, incompleteReasons) {
+    async handleUnlistedAccessories(devices, isComplete, incompleteReasons, isRetry) {
         const unlisted = this.findUnlistedAccessories(devices);
         if (unlisted.length === 0) {
             return 0;
         }
         if (!isComplete) {
             const because = incompleteReasons.length > 0 ? incompleteReasons.join('; ') : 'part of your account did not load';
-            this.log.warn(`Kept ${countOf(unlisted.length, 'cached accessory', 'cached accessories')} that ${unlisted.length === 1 ? 'is' : 'are'} not in Leviton's device list, because ${because}.`);
+            const kept = `Kept ${countOf(unlisted.length, 'cached accessory', 'cached accessories')} that ${unlisted.length === 1 ? 'is' : 'are'} not in Leviton's device list, because ${because}.`;
+            if (isRetry) {
+                this.log.debug(kept);
+            }
+            else {
+                this.log.warn(kept);
+            }
             for (const accessory of unlisted) {
                 // Any device not already missing probably still exists, so it is
                 // polled. Its state is not read one by one here: the list that would
                 // have shown it failed, and reading every such device in turn during
-                // an outage can hold up startup for minutes. It keeps its cached state
-                // until a poll reads it.
-                if (accessory.context.missingSince === undefined) {
-                    this.unconfirmedDeviceIds.add(String(accessory.context.device?.id));
+                // an outage can hold up startup for minutes. Home shows No Response for
+                // it until a poll, or a later discovery, reads it.
+                const id = String(accessory.context.device?.id);
+                if (accessory.context.missingSince === undefined && !this.unpolledDeviceIds.has(id)) {
+                    this.unconfirmedDeviceIds.add(id);
                 }
                 await this.setupService(accessory, false);
             }
@@ -1452,6 +1704,8 @@ class LevitonDecoraSmartPlatform {
         const removalOn = this.config.removeMissingDevices !== false;
         const due = [];
         for (const accessory of unlisted) {
+            // Leviton no longer has the device, so nothing reports it any more.
+            this.stateReports.delete(String(accessory.context.device?.id));
             const missingSince = accessory.context.missingSince;
             // A mark from before this check existed, or far in the future, came from
             // a wrong clock (a Raspberry Pi without a real-time clock can start with
@@ -1524,10 +1778,10 @@ class LevitonDecoraSmartPlatform {
     }
     /**
      * Sets up the appropriate service for a device
-     */
-    /**
+     *
      * @param readStatus False for an accessory whose device is missing from the
-     *   account: its last HomeKit state is kept and Leviton is not asked.
+     *   account: Leviton is not asked, and Home shows No Response for it until
+     *   something reports it.
      */
     async setupService(accessory, readStatus = true) {
         const device = accessory.context?.device;
@@ -1568,60 +1822,132 @@ class LevitonDecoraSmartPlatform {
         }
     }
     /**
-     * Gets device status with error handling
+     * What is known of a device's state when its services are set up: what
+     * Leviton reported, and for the rest `cached`, the values HomeKit already
+     * holds. A part that neither has is left out, never guessed. HomeKit reads
+     * everything Leviton has not reported in this run as No Response.
      */
-    async getStatus(device, fallbackStatus, readStatus = true) {
-        if (!readStatus) {
-            return fallbackStatus ?? { power: POWER_OFF, brightness: 0, minLevel: 1, maxLevel: 100 };
-        }
+    async getStatus(device, cached = {}, readStatus = true) {
         // Discovery already listed this device with its state: no request needed.
         const listed = this.discoveredStates.get(String(device.id));
         if (listed) {
             this.discoveredStates.delete(String(device.id));
-            const { state } = (0, validators_1.readDeviceState)(listed.raw);
-            const status = this.statusFromRead(device, listed.raw, fallbackStatus);
+            const state = this.stateFromRead(device, listed.raw);
+            if (!readStatus) {
+                // A HomeKit write is newer than the list. It changes only power and level.
+                const { power: _power, brightness: _brightness, ...rest } = state;
+                this.noteStateReport(device.id, rest);
+                return { ...cached, ...rest };
+            }
+            const reported = { ...this.stateReports.get(String(device.id)) };
+            this.noteStateReport(device.id, state);
             if (state.power !== undefined && this.isStaleStatus(device.id, listed.requestedAt, state) !== 'fresh') {
                 // A WebSocket update or confirmed write came after the list was
                 // requested: keep the list's level range, but not its power or level.
                 this.log.debug(`Ignored the listed state for ${device.name}: a newer update arrived`);
                 const trusted = this.lastPushes.get(String(device.id));
+                // HomeKit's own value counts only when it is from this run.
                 return {
-                    ...status,
-                    power: trusted?.power ?? fallbackStatus?.power ?? status.power,
-                    brightness: trusted?.brightness ?? fallbackStatus?.brightness ?? status.brightness,
+                    ...cached,
+                    ...state,
+                    power: trusted?.power ?? (reported.power === undefined ? undefined : cached.power) ?? state.power,
+                    brightness: trusted?.brightness ?? (reported.level === undefined ? undefined : cached.brightness) ?? state.brightness,
                 };
             }
-            return status;
+            return { ...cached, ...state };
+        }
+        if (!readStatus) {
+            return cached;
         }
         try {
             const raw = await this.withTokenRetry(token => this.client.getDeviceStatus(device.id, token), String(device.id));
             this.noteDeviceRequestSucceeded();
-            return this.statusFromRead(device, raw, fallbackStatus);
+            const state = this.stateFromRead(device, raw);
+            this.noteStateReport(device.id, state);
+            return { ...cached, ...state };
         }
         catch (err) {
             this.log.error(`Failed to get status for ${device.name}: ${(0, sanitizers_1.sanitizeError)(err)}`);
-            return this.statusFallback(fallbackStatus);
+            return cached;
         }
     }
-    /** A device's status from a Leviton record, or the last known state when the record has no usable power. */
-    statusFromRead(device, raw, fallbackStatus) {
+    /** The valid parts of a Leviton record. Logs a power that is missing or not valid. */
+    stateFromRead(device, raw) {
         const { state, invalid } = (0, validators_1.readDeviceState)(raw);
         if (invalid.includes('power')) {
             this.log.error(`Failed to get status for ${device.name}: Leviton's status had a power that is not valid`);
-            return this.statusFallback(fallbackStatus);
         }
-        if (state.power === undefined) {
-            this.log.debug(`Leviton's status for ${device.name} had no power: keeping the last known state`);
-            return this.statusFallback(fallbackStatus);
+        else if (state.power === undefined) {
+            this.log.debug(`Leviton's status for ${device.name} had no power`);
         }
-        return { ...state, power: state.power };
+        return state;
     }
-    /** The last known state when a status read failed or had nothing usable. */
-    statusFallback(fallbackStatus) {
-        if (fallbackStatus) {
-            return fallbackStatus;
+    /** Records which parts of a device's state were just reported, or confirmed by a HomeKit write. */
+    noteStateReport(deviceId, state) {
+        const key = String(deviceId);
+        const now = Date.now();
+        this.stateReports.set(key, {
+            ...this.stateReports.get(key),
+            ...(state.power === undefined ? {} : { power: now }),
+            ...(state.brightness === undefined ? {} : { level: now }),
+            ...(state.occupancy === undefined && state.motion === undefined ? {} : { motion: now }),
+        });
+        this.unlistedSince.delete(key);
+    }
+    /**
+     * Forgets what a failed HomeKit write asked for: Leviton may have applied it,
+     * so neither the old value nor the new one is known to be right until the
+     * device is read again.
+     */
+    forgetStateReport(deviceId, state) {
+        const reports = this.stateReports.get(deviceId);
+        if (state.power !== undefined) {
+            delete reports?.power;
         }
-        return { power: POWER_OFF, brightness: 0, minLevel: 1, maxLevel: 100 };
+        if (state.brightness !== undefined) {
+            delete reports?.level;
+        }
+    }
+    /**
+     * True while HomeKit's value for one part of a device's state can be shown as
+     * current. Leviton must have reported it in this run. After that it stays
+     * current while the WebSocket, which delivers every change, is connected, and
+     * for {@link stateWindowMs} after the last report or the last thing the
+     * WebSocket received. That window keeps a brief drop, a reconnect or a failed
+     * poll from showing No Response. A device that is no longer in its
+     * residence's list gets the same window from when it was first missing.
+     */
+    isStateCurrent(deviceId, field) {
+        const key = String(deviceId);
+        const reportedAt = this.stateReports.get(key)?.[field];
+        if (reportedAt === undefined) {
+            return false;
+        }
+        const oldest = Date.now() - this.stateWindowMs();
+        if ((this.unlistedSince.get(key) ?? oldest) < oldest) {
+            return false;
+        }
+        return this.wsPushConnected || Math.max(reportedAt, this.lastPushContactAt ?? 0) >= oldest;
+    }
+    /** How long a reported state counts as current with no contact: never less than two polls while the WebSocket is down. */
+    stateWindowMs() {
+        return Math.max(this.disconnectedPollSeconds() * 2, STATE_WINDOW_SEC) * 1000;
+    }
+    /**
+     * Answers HomeKit's reads of a characteristic from memory: with its value, or
+     * with an error, which Home shows as No Response, when that value is not known
+     * to be current. It never asks Leviton, so a read is never slow.
+     */
+    answerReads(characteristic, device, field) {
+        characteristic.removeAllListeners('get');
+        characteristic.on('get', callback => {
+            if (this.isStateCurrent(device.id, field)) {
+                callback(null, characteristic.value);
+            }
+            else {
+                callback(new Error(`The current state of ${device.name} is not known`));
+            }
+        });
     }
     /**
      * Captures the current HomeKit state before reconfiguring a cached accessory.
@@ -1661,16 +1987,30 @@ class LevitonDecoraSmartPlatform {
         return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
     }
     /**
+     * Sets up the On characteristic that every controllable device has. Its value
+     * is kept current by WebSocket updates and polling, and only pushed here when
+     * it is known.
+     */
+    setupOnCharacteristic(service, device, status) {
+        const onChar = service.getCharacteristic(hap.Characteristic.On);
+        this.answerReads(onChar, device, 'power');
+        onChar.removeAllListeners('set');
+        onChar.on('set', this.createPowerSetter(device));
+        if (status.power !== undefined) {
+            onChar.updateValue(status.power === POWER_ON);
+        }
+    }
+    /**
      * Sets up a lightbulb service
      * @returns The device status used for initialization (allows callers to reuse it)
      */
     async setupLightbulbService(accessory, device, readStatus = true) {
         const serviceName = this.getHapDeviceName(device);
         const existingService = this.getServiceOfType(accessory, hap.Service.Lightbulb);
-        const fallbackStatus = existingService
+        const cachedStatus = existingService
             ? this.getCurrentServiceStatus(existingService, hap.Characteristic.Brightness)
             : undefined;
-        const status = await this.getStatus(device, fallbackStatus, readStatus);
+        const status = await this.getStatus(device, cachedStatus, readStatus);
         const service = existingService || accessory.addService(hap.Service.Lightbulb, serviceName);
         this.syncServiceName(service, serviceName);
         // Calculate valid brightness range
@@ -1678,23 +2018,15 @@ class LevitonDecoraSmartPlatform {
         const maxBrightness = status.maxLevel || 100;
         // Ensure brightness is within valid range (0 is invalid for HomeKit Brightness which has minValue=1)
         const safeBrightness = (0, validators_1.clampLevel)(status.brightness, minBrightness, maxBrightness);
-        // Setup On characteristic
-        // No 'get' handler — Homebridge returns the cached value set by updateValue(),
-        // which is kept current by WebSocket push updates and polling fallback.
-        const onChar = service.getCharacteristic(hap.Characteristic.On);
-        onChar.removeAllListeners('get');
-        onChar.removeAllListeners('set');
-        onChar.on('set', this.createPowerSetter(device));
-        onChar.updateValue(status.power === POWER_ON);
+        this.setupOnCharacteristic(service, device, status);
         // Setup Brightness characteristic
         // Use getCharacteristic which always returns a valid Characteristic object
-        // No 'get' handler — value kept current by WebSocket + polling via updateValue()
         const brightnessChar = service.getCharacteristic(hap.Characteristic.Brightness);
         // For cached accessories, update value to safe minimum BEFORE setting restrictive props
         // This prevents HAP validation error when cached value (e.g., 0) violates new minValue
         brightnessChar.updateValue(safeBrightness);
         brightnessChar.setProps({ minValue: minBrightness, maxValue: maxBrightness, minStep: 1 });
-        brightnessChar.removeAllListeners('get');
+        this.answerReads(brightnessChar, device, 'level');
         brightnessChar.removeAllListeners('set');
         brightnessChar.on('set', this.createLevelSetter(device));
         return status;
@@ -1709,9 +2041,13 @@ class LevitonDecoraSmartPlatform {
         const motionService = accessory.getService(hap.Service.MotionSensor) ||
             accessory.addService(hap.Service.MotionSensor, motionName);
         this.syncServiceName(motionService, motionName);
-        motionService
-            .getCharacteristic(hap.Characteristic.MotionDetected)
-            .updateValue(status.occupancy === true || status.motion === true);
+        const motionChar = motionService.getCharacteristic(hap.Characteristic.MotionDetected);
+        this.answerReads(motionChar, device, 'motion');
+        // Only what Leviton reported: a guess of "no motion" would tell automations
+        // that somebody has left the room.
+        if (status.occupancy !== undefined || status.motion !== undefined) {
+            motionChar.updateValue(status.occupancy === true || status.motion === true);
+        }
     }
     /**
      * Sets up a fan service
@@ -1719,20 +2055,14 @@ class LevitonDecoraSmartPlatform {
     async setupFanService(accessory, device, readStatus = true) {
         const serviceName = this.getHapDeviceName(device);
         const existingService = this.getServiceOfType(accessory, hap.Service.Fan);
-        const fallbackStatus = existingService
+        const cachedStatus = existingService
             ? this.getCurrentServiceStatus(existingService, hap.Characteristic.RotationSpeed)
             : undefined;
-        const status = await this.getStatus(device, fallbackStatus, readStatus);
+        const status = await this.getStatus(device, cachedStatus, readStatus);
         const service = existingService || accessory.addService(hap.Service.Fan, serviceName);
         this.syncServiceName(service, serviceName);
-        // Setup On characteristic — no 'get' handler, value kept current by WebSocket + polling
-        const onChar = service.getCharacteristic(hap.Characteristic.On);
-        onChar.removeAllListeners('get');
-        onChar.removeAllListeners('set');
-        onChar.on('set', this.createPowerSetter(device));
-        onChar.updateValue(status.power === POWER_ON);
+        this.setupOnCharacteristic(service, device, status);
         // Setup RotationSpeed characteristic
-        // No 'get' handler — value kept current by WebSocket + polling via updateValue()
         //
         // minLevel is the device's dimming floor, not a step size: using it as
         // minStep would let HomeKit request only multiples of it and round every
@@ -1742,7 +2072,7 @@ class LevitonDecoraSmartPlatform {
         const speedChar = service.getCharacteristic(hap.Characteristic.RotationSpeed);
         speedChar.updateValue((0, validators_1.clampLevel)(status.brightness, 0, maxSpeed));
         speedChar.setProps({ minValue: 0, maxValue: maxSpeed, minStep: 1 });
-        speedChar.removeAllListeners('get');
+        this.answerReads(speedChar, device, 'level');
         speedChar.removeAllListeners('set');
         speedChar.on('set', this.createLevelSetter(device));
     }
@@ -1752,19 +2082,13 @@ class LevitonDecoraSmartPlatform {
     async setupBasicService(accessory, device, ServiceType, readStatus = true) {
         const serviceName = this.getHapDeviceName(device);
         const existingService = this.getServiceOfType(accessory, ServiceType);
-        const fallbackStatus = existingService
+        const cachedStatus = existingService
             ? this.getCurrentServiceStatus(existingService)
             : undefined;
-        const status = await this.getStatus(device, fallbackStatus, readStatus);
+        const status = await this.getStatus(device, cachedStatus, readStatus);
         const service = existingService || accessory.addService(ServiceType, serviceName);
         this.syncServiceName(service, serviceName);
-        // Remove existing listeners to prevent stacking on cached accessories
-        // No 'get' handler — value kept current by WebSocket + polling via updateValue()
-        const onChar = service.getCharacteristic(hap.Characteristic.On);
-        onChar.removeAllListeners('get');
-        onChar.removeAllListeners('set');
-        onChar.on('set', this.createPowerSetter(device));
-        onChar.updateValue(status.power === POWER_ON);
+        this.setupOnCharacteristic(service, device, status);
     }
     // Homebridge's getService takes a single argument, so the name cannot narrow
     // this lookup. Accessories here carry one service per type, which is what
@@ -1972,6 +2296,7 @@ class LevitonDecoraSmartPlatform {
                 ...state,
                 power: state.power ?? (state.brightness !== undefined && state.brightness > 0 ? POWER_ON : undefined),
             });
+            this.noteStateReport(key, state);
             this.failedWriteTargets.delete(key);
             // Which of Leviton's replies came first is only worth showing when a
             // request had to be sent again: then it says whether one was answered,
@@ -2011,6 +2336,7 @@ class LevitonDecoraSmartPlatform {
                 deviceId: device.id,
                 operation,
             });
+            this.forgetStateReport(key, state);
             answer(new Error(message));
             // Leviton may have applied it anyway; the re-read accepts a status that
             // matches it, even against a trusted earlier state.
@@ -2299,11 +2625,21 @@ class LevitonDecoraSmartPlatform {
             catch (retryErr) {
                 if (retryErr instanceof errors_1.AuthenticationError && resource !== undefined) {
                     this.refusedResources.add(resource);
-                    this.log.debug(`Leviton refused ${resource} with a new token: not signing in again for it`);
+                    this.log.debug(`Leviton refused ${this.describeResource(resource)} with a new token: not signing in again for it`);
                 }
                 throw retryErr;
             }
         }
+    }
+    /** What a refused `resource` was, for the log, without the ids that identify the user. */
+    describeResource(resource) {
+        if (resource.startsWith('person:')) {
+            return 'the list of residences';
+        }
+        if (resource.startsWith('residence:')) {
+            return `residence ${this.logNumber('residence', resource.slice('residence:'.length))}`;
+        }
+        return this.accessories.find(acc => String(acc.context?.device?.id) === resource)?.displayName ?? 'a device';
     }
     /** The error for any request that needs a token while sign-in fails. */
     signInFailureError() {
@@ -2428,6 +2764,14 @@ class LevitonDecoraSmartPlatform {
             throw err;
         }
     }
+    /** The session in use, signed in again first when its token is about to expire. */
+    async currentSession() {
+        await this.ensureValidToken();
+        if (!this.currentLoginResponse) {
+            throw new Error(NOT_SIGNED_IN_MESSAGE);
+        }
+        return this.currentLoginResponse;
+    }
     /**
      * Signs in to My Leviton and reports the outcome to the PagerDuty signals.
      * Network failures are not reported: they say nothing about the credentials.
@@ -2508,11 +2852,19 @@ class LevitonDecoraSmartPlatform {
         }
         const interval = this.disconnectedPollSeconds() * 1000;
         this.pollingInterval = setInterval(() => {
-            if (this.wsPushConnected && Date.now() - this.lastPollCycleStartedAt < this.connectedPollSeconds() * 1000 - 1000) {
+            const isRecent = Date.now() - this.lastPollCycleStartedAt < this.connectedPollSeconds() * 1000 - 1000;
+            if (this.wsPushConnected && isRecent && !this.hasUnknownState()) {
                 return;
             }
             void this.runPollCycle('interval');
         }, interval);
+    }
+    /**
+     * True when a poll could end No Response for a device, for example after a
+     * reconnect whose first poll failed. It should not wait for the long interval.
+     */
+    hasUnknownState() {
+        return this.pollTargets().some(device => !this.unlistedSince.has(String(device.id)) && !this.isStateCurrent(device.id, 'power'));
     }
     /** Poll interval while the WebSocket is down, in seconds. */
     disconnectedPollSeconds() {
@@ -2655,6 +3007,18 @@ class LevitonDecoraSmartPlatform {
         this.trustExpiryReads.set(key, timer);
     }
     /**
+     * The devices a poll reads. One that is missing from the account is not
+     * polled: Leviton cannot answer for it, and an authorization error would make
+     * every poll sign in again.
+     */
+    pollTargets() {
+        return this.accessories
+            .filter(accessory => accessory.context?.missingSince === undefined)
+            .filter(accessory => !this.unpolledDeviceIds.has(String(accessory.context?.device?.id)))
+            .map(accessory => accessory.context?.device)
+            .filter((device) => Boolean(device?.id) && !(0, device_models_1.isStatelessControllerModel)(device?.model));
+    }
+    /**
      * Polls all devices for updates
      *
      * This is a fallback mechanism when WebSocket updates are unavailable.
@@ -2667,13 +3031,7 @@ class LevitonDecoraSmartPlatform {
         if (!this.residenceId) {
             return;
         }
-        // A device missing from the account is not polled: Leviton cannot answer
-        // for it, and an authorization error would make every poll sign in again.
-        const pollTargets = this.accessories
-            .filter(accessory => accessory.context?.missingSince === undefined)
-            .filter(accessory => !this.unpolledDeviceIds.has(String(accessory.context?.device?.id)))
-            .map(accessory => accessory.context?.device)
-            .filter((device) => Boolean(device?.id) && !(0, device_models_1.isStatelessControllerModel)(device?.model));
+        const pollTargets = this.pollTargets();
         // Track whether any device fetch succeeded this cycle so the polling loop
         // can double as a cloud-reachability heartbeat for the connectivity sensor.
         let anyPollSucceeded = false;
@@ -2739,7 +3097,10 @@ class LevitonDecoraSmartPlatform {
             const residenceId = this.deviceResidence.get(id);
             if (residenceId !== undefined && listedResidences.has(residenceId)) {
                 // Gone from its residence since startup; the next discovery decides what to do.
-                this.log.debug(`Not polling ${device.name}: it is no longer in the device list for residence ${residenceId}`);
+                this.log.debug(`Not polling ${device.name}: it is no longer in the device list for residence ${this.logNumber('residence', residenceId)}`);
+                if (!this.unlistedSince.has(id)) {
+                    this.unlistedSince.set(id, Date.now());
+                }
             }
             else if (failedResidences.size > 0) {
                 // Its list failed, or it may be in a list that failed: keep what Home
@@ -2769,6 +3130,7 @@ class LevitonDecoraSmartPlatform {
                 if (unknownToLeviton && this.unconfirmedDeviceIds.has(id)) {
                     this.unconfirmedDeviceIds.delete(id);
                     this.unpolledDeviceIds.add(id);
+                    this.stateReports.delete(id);
                     this.log.info(`Stopped polling ${device.name} until the next startup: not in Leviton's device list`);
                 }
             }
@@ -2796,9 +3158,10 @@ class LevitonDecoraSmartPlatform {
     noteResidenceListFailed(residenceId, reason) {
         const failures = (this.residenceListFailures.get(residenceId) ?? 0) + 1;
         this.residenceListFailures.set(residenceId, failures);
-        this.log.debug(`Could not read the device list for residence ${residenceId}: ${reason}`);
+        const message = `Could not read the device list for residence ${this.logNumber('residence', residenceId)}`;
+        this.log.debug(`${message}: ${reason}`);
         if (failures === RESIDENCE_LIST_WARN_AFTER) {
-            this.log.warn(`Could not read the device list for residence ${residenceId} in ${failures} polls in a row: ${reason}`);
+            this.log.warn(`${message} in ${failures} polls in a row: ${reason}`);
         }
     }
     /** A residence's device list was read; logs once if it had been failing. */
@@ -2806,30 +3169,33 @@ class LevitonDecoraSmartPlatform {
         const failures = this.residenceListFailures.get(residenceId) ?? 0;
         this.residenceListFailures.delete(residenceId);
         if (failures >= RESIDENCE_LIST_WARN_AFTER) {
-            this.log.info(`The device list for residence ${residenceId} can be read again`);
+            this.log.info(`The device list for residence ${this.logNumber('residence', residenceId)} can be read again`);
         }
     }
     /**
      * Combines WebSocket push and REST poll signals for the connectivity sensor.
-     * Online when the WebSocket is connected or a device request succeeded
-     * within {@link reachabilityWindowMs}.
      */
     recomputeCloudConnectivity(restReachable) {
         if (restReachable === true) {
             this.lastRestReachabilityAt = Date.now();
         }
-        const pollWindowMs = this.reachabilityWindowMs();
-        const restFresh = this.lastRestReachabilityAt !== null &&
-            Date.now() - this.lastRestReachabilityAt <= pollWindowMs;
-        const isOnline = this.wsPushConnected || restFresh;
+        const isOnline = this.isCloudReachable();
         this.updateConnectivity(isOnline);
         this.signals?.setCloudReachable(isOnline);
     }
     /**
-     * How long one successful device request keeps the cloud counted as
-     * reachable. A WebSocket drop switches polling to the short interval at once,
-     * so a window based on that alone would flip the sensor offline and back on
-     * almost every brief reconnect. It is capped so a real outage still shows
+     * True while the WebSocket is connected, and for {@link reachabilityWindowMs}
+     * after it last received something or a device request last succeeded.
+     */
+    isCloudReachable() {
+        const lastContactAt = Math.max(this.lastRestReachabilityAt ?? -Infinity, this.lastPushContactAt ?? -Infinity);
+        return this.wsPushConnected || Date.now() - lastContactAt <= this.reachabilityWindowMs();
+    }
+    /**
+     * How long one contact with the cloud keeps it counted as reachable. A
+     * WebSocket drop switches polling to the short interval at once, so a window
+     * based on that alone would flip the sensor offline and back on almost every
+     * brief reconnect. It is capped so a real outage still shows
      * within minutes, but never shorter than two polls while the WebSocket is down.
      */
     reachabilityWindowMs() {
@@ -2915,6 +3281,14 @@ class LevitonDecoraSmartPlatform {
             clearTimeout(this.signInRetryTimer);
             this.signInRetryTimer = null;
         }
+        if (this.rediscoveryTimer) {
+            clearTimeout(this.rediscoveryTimer);
+            this.rediscoveryTimer = null;
+        }
+        if (this.connectivityStartupTimer) {
+            clearTimeout(this.connectivityStartupTimer);
+            this.connectivityStartupTimer = null;
+        }
         for (const [deviceId, pending] of this.pendingWrites) {
             clearTimeout(pending.timer);
             this.finishHomeKitWrite(deviceId);
@@ -2978,6 +3352,12 @@ class LevitonDecoraSmartPlatform {
      * and counts reconnections (a recovery after a prior disconnect) for diagnostics.
      */
     handleWsConnectionChange(connected) {
+        if (connected && !this.wsPushConnected) {
+            this.forgetOutdatedReports();
+        }
+        else if (!connected && this.wsPushConnected) {
+            this.lastPushContactAt = this.webSocket?.getStatus().lastInboundAt ?? Date.now();
+        }
         if (connected && this.wsHasDisconnected) {
             this.diagnostics.wsReconnect();
             this.wsHasDisconnected = false;
@@ -2993,6 +3373,20 @@ class LevitonDecoraSmartPlatform {
         }
         this.wsPushConnected = connected;
         this.recomputeCloudConnectivity();
+    }
+    /**
+     * Drops reports that are too old when the WebSocket connects. It delivers only
+     * the changes from now on, so it does not make them current again: the poll
+     * that follows a reconnect does.
+     */
+    forgetOutdatedReports() {
+        for (const [deviceId, reports] of this.stateReports) {
+            for (const field of ['power', 'level', 'motion']) {
+                if (!this.isStateCurrent(deviceId, field)) {
+                    delete reports[field];
+                }
+            }
+        }
     }
     /**
      * Diagnostics heartbeat interval in milliseconds (0 when disabled).
