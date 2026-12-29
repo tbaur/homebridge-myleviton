@@ -20,7 +20,7 @@ import * as os from 'os'
 import * as path from 'path'
 import { LevitonApiClient } from '../../src/api/client'
 import { createWebSocket } from '../../src/api/websocket'
-import { ApiResponseError, AuthenticationError } from '../../src/errors'
+import { ApiResponseError, AuthenticationError, TimeoutError } from '../../src/errors'
 import { LevitonDecoraSmartPlatform, registerPlatform } from '../../src/platform'
 import type { LevitonConfig } from '../../src/types'
 import { HAP_STATUS, createHomebridgeDouble, fakeHap, homekitRead, homekitWrite, serviceOf } from '../support/homebridge-double'
@@ -38,6 +38,7 @@ const CONFIG: LevitonConfig = {
 }
 
 type LeviDevice = Record<string, unknown> & { id: number }
+type WriteOptions = { onAttempt: () => void; canRetry: () => boolean }
 type PushConfig = { onConnectionChange: (connected: boolean) => void; onTokenRejected: () => void }
 
 const zoneOne = (): LeviDevice => ({ id: 1001, name: 'Zone One', serial: 'SERIAL-0001', model: 'DW6HD', power: 'ON', brightness: 40, minLevel: 1, maxLevel: 100 })
@@ -139,7 +140,15 @@ describe('the state HomeKit reads', () => {
       lists.set(residenceId, new ApiResponseError(502, 'Bad Gateway'))
     }
     client.login.mockImplementation(() => Promise.reject(new ApiResponseError(502, 'Bad Gateway')))
-    client.setDeviceState.mockImplementation(() => Promise.reject(new ApiResponseError(502, 'Bad Gateway')))
+    failWrites()
+  }
+
+  /** Leviton gets every write and answers it with an error. */
+  function failWrites(): void {
+    client.setDeviceState.mockImplementation((_id, _token, _state, options: WriteOptions) => {
+      options.onAttempt()
+      return Promise.reject(new ApiResponseError(502, 'Bad Gateway'))
+    })
   }
 
   describe('during a Leviton outage', () => {
@@ -309,6 +318,21 @@ describe('the state HomeKit reads', () => {
       await jest.advanceTimersByTimeAsync(10 * MINUTE_MS)
       await expect(homekitRead(zoneTwoOn())).resolves.toBe(true)
     })
+
+    it('when one device list answer is empty, also with a long poll interval while connected', async () => {
+      await start({ ...CONFIG, connectedPollInterval: 3600 })
+      push().onConnectionChange(true)
+      await jest.advanceTimersByTimeAsync(31_000) // the first poll
+      lists.set('100', [])
+      await jest.advanceTimersByTimeAsync(60 * MINUTE_MS) // the second
+      lists.set('100', [zoneOne(), zoneTwo()])
+
+      for (let seconds = 0; seconds < 600; seconds += 10) {
+        await jest.advanceTimersByTimeAsync(10_000)
+        await expect(homekitRead(zoneOneOn())).resolves.toBe(true)
+        await expect(homekitRead(zoneTwoOn())).resolves.toBe(true)
+      }
+    })
   })
 
   describe('while the WebSocket is up', () => {
@@ -381,6 +405,129 @@ describe('the state HomeKit reads', () => {
       await expect(homekitRead(zoneOneOn())).resolves.toBe(false)
     })
 
+    describe('after a reconnect', () => {
+      it('shows within about a minute a change that the first read was too early for', async () => {
+        await start({ ...CONFIG, connectedPollInterval: 3600 })
+        push().onConnectionChange(true)
+        await jest.advanceTimersByTimeAsync(20 * MINUTE_MS)
+
+        // Turned off at the switch during a drop. Leviton's list shows that 30 seconds later.
+        push().onConnectionChange(false)
+        setTimeout(() => lists.set('100', [{ ...zoneOne(), power: 'OFF' }, zoneTwo()]), 30_000)
+        await jest.advanceTimersByTimeAsync(3000)
+        push().onConnectionChange(true)
+        await jest.advanceTimersByTimeAsync(61_000)
+
+        await expect(homekitRead(zoneOneOn())).resolves.toBe(false)
+      })
+
+      it('shows that change also when the second read fails', async () => {
+        await start({ ...CONFIG, connectedPollInterval: 3600 })
+        push().onConnectionChange(true)
+        await jest.advanceTimersByTimeAsync(20 * MINUTE_MS)
+        push().onConnectionChange(false)
+        await jest.advanceTimersByTimeAsync(1000)
+        push().onConnectionChange(true)
+        await jest.advanceTimersByTimeAsync(59_000)
+
+        lists.set('100', new ApiResponseError(502, 'Bad Gateway'))
+        await jest.advanceTimersByTimeAsync(2000)
+        lists.set('100', [{ ...zoneOne(), power: 'OFF' }, zoneTwo()])
+        await jest.advanceTimersByTimeAsync(31_000)
+
+        await expect(homekitRead(zoneOneOn())).resolves.toBe(false)
+      })
+
+      it('is No Response when only the first read worked, which can be too early to show a change', async () => {
+        await start()
+        push().onConnectionChange(true)
+        await jest.advanceTimersByTimeAsync(20 * MINUTE_MS)
+        push().onConnectionChange(false)
+        await jest.advanceTimersByTimeAsync(1000)
+        push().onConnectionChange(true)
+        await jest.advanceTimersByTimeAsync(1000)
+        lists.set('100', new ApiResponseError(502, 'Bad Gateway'))
+
+        await jest.advanceTimersByTimeAsync(3 * MINUTE_MS)
+        await expect(homekitRead(zoneOneOn())).resolves.toBe(true)
+        await jest.advanceTimersByTimeAsync(2 * MINUTE_MS)
+        await expect(homekitRead(zoneOneOn())).rejects.toBe(NO_RESPONSE)
+      })
+
+      it('is read only once more, a minute after the last of several reconnects', async () => {
+        await start({ ...CONFIG, connectedPollInterval: 3600 })
+        push().onConnectionChange(true)
+        await jest.advanceTimersByTimeAsync(20 * MINUTE_MS)
+        for (let reconnects = 0; reconnects < 5; reconnects++) {
+          push().onConnectionChange(false)
+          await jest.advanceTimersByTimeAsync(1000)
+          push().onConnectionChange(true)
+          await jest.advanceTimersByTimeAsync(1000)
+        }
+        const reads = client.getDevices.mock.calls.length
+
+        await jest.advanceTimersByTimeAsync(58_000)
+        expect(client.getDevices).toHaveBeenCalledTimes(reads)
+        await jest.advanceTimersByTimeAsync(10 * MINUTE_MS)
+        expect(client.getDevices).toHaveBeenCalledTimes(reads + 1)
+      })
+
+      it('leaves nothing running after a shutdown', async () => {
+        await start()
+        push().onConnectionChange(true)
+        push().onConnectionChange(false)
+        push().onConnectionChange(true)
+        await jest.advanceTimersByTimeAsync(1000)
+
+        homebridge.shutdown()
+
+        expect(jest.getTimerCount()).toBe(0)
+      })
+    })
+
+    it('shows a change that a drop hid, also while motion keeps being reported', async () => {
+      const dimmer = zoneThree()
+      lists.set('100', [dimmer])
+      await start()
+      push().onConnectionChange(true)
+      await jest.advanceTimersByTimeAsync(5 * MINUTE_MS)
+      sendPush({ id: '1003', power: 'ON', sender: 'switch', changeReason: 1 })
+      await jest.advanceTimersByTimeAsync(10_000)
+      push().onConnectionChange(false)
+      dimmer.power = 'OFF'
+      await jest.advanceTimersByTimeAsync(5000)
+      push().onConnectionChange(true)
+
+      for (let seconds = 0; seconds < 120; seconds += 20) {
+        await jest.advanceTimersByTimeAsync(20_000)
+        sendPush({ id: '1003', occupancy: seconds % 40 === 0, sender: 'switch' })
+      }
+
+      const light = serviceOf(homebridge.accessories, 'Zone Three', 'Lightbulb').getCharacteristic(Characteristic.On)
+      await expect(homekitRead(light)).resolves.toBe(false)
+    })
+
+    it('polls a residence that Leviton refuses only a little more often than the others', async () => {
+      lists = new Map([['100', [zoneOne()]], ['101', [zoneTwo()]]])
+      await start()
+      lists.set('101', new AuthenticationError('Forbidden'))
+      await restart()
+      push().onConnectionChange(true)
+      await jest.advanceTimersByTimeAsync(10 * MINUTE_MS)
+      const refused = (): number => client.getDevices.mock.calls.filter(([residenceId]) => residenceId === '101').length
+      const before = refused()
+
+      await jest.advanceTimersByTimeAsync(60 * MINUTE_MS)
+
+      expect(refused() - before).toBe(40) // every 90 seconds; every 120 for a residence that is covered
+
+      // Its accessory works again without a restart once Leviton stops refusing it.
+      await expect(homekitRead(zoneTwoOn())).rejects.toBe(NO_RESPONSE)
+      lists.set('101', [zoneTwo()])
+      await jest.advanceTimersByTimeAsync(2 * MINUTE_MS)
+      await expect(homekitRead(zoneTwoOn())).resolves.toBe(true)
+    })
+
     describe('for a device that it is not subscribed to', () => {
       /** Restarts with Zone Two in a residence that is now only shared, so no list has it. */
       async function shareZoneTwo(config: LevitonConfig = CONFIG): Promise<void> {
@@ -391,7 +538,7 @@ describe('the state HomeKit reads', () => {
         await restart(config)
         expect(subscribed()).toEqual([1001])
         push().onConnectionChange(true)
-        await jest.advanceTimersByTimeAsync(31_000)
+        await jest.advanceTimersByTimeAsync((config.pollInterval ?? 30) * 1000 + 1000) // the first poll
         await expect(homekitRead(zoneTwoOn())).resolves.toBe(true)
       }
 
@@ -405,10 +552,60 @@ describe('the state HomeKit reads', () => {
         await expect(homekitRead(zoneOneOn())).resolves.toBe(true)
       })
 
-      it('stays live while its own reads work, also with a long poll interval while connected', async () => {
-        await shareZoneTwo({ ...CONFIG, connectedPollInterval: 3600 })
+      it.each([
+        ['the default', {}],
+        ['the shortest', { pollInterval: 10, connectedPollInterval: 10 }],
+        ['a long', { connectedPollInterval: 3600 }],
+        ['the longest', { pollInterval: 3600 }],
+      ])('stays live while every second read of it fails, with %s poll interval', async (_name, intervals) => {
+        await shareZoneTwo({ ...CONFIG, ...intervals })
+        await jest.advanceTimersByTimeAsync(120 * MINUTE_MS)
+        let reads = 0
+        client.getDeviceStatus.mockImplementation(() => ++reads % 2 === 1
+          ? Promise.reject(new ApiResponseError(502, 'Bad Gateway'))
+          : Promise.resolve(zoneTwo()))
 
-        for (let seconds = 0; seconds < 1200; seconds += 10) {
+        for (let seconds = 0; seconds < 6 * 3600; seconds += 10) {
+          await jest.advanceTimersByTimeAsync(10_000)
+          await expect(homekitRead(zoneTwoOn())).resolves.toBe(true)
+        }
+        expect(reads).toBeGreaterThan(2)
+      })
+
+      it('is read on its own only as often as that needs, whether the WebSocket is up or down', async () => {
+        await shareZoneTwo()
+        for (const connected of [true, false]) {
+          push().onConnectionChange(connected)
+          await jest.advanceTimersByTimeAsync(10 * MINUTE_MS)
+          const before = client.getDeviceStatus.mock.calls.length
+
+          await jest.advanceTimersByTimeAsync(60 * MINUTE_MS)
+
+          expect(client.getDeviceStatus.mock.calls.length - before).toBe(40) // every 90 seconds
+        }
+      })
+
+      it('is asked for less and less often while Leviton refuses it, and is live again when it does not', async () => {
+        await shareZoneTwo()
+        const reads = (): number => client.getDeviceStatus.mock.calls.length
+        client.getDeviceStatus.mockImplementation(() => Promise.reject(new AuthenticationError('Forbidden')))
+        const before = reads()
+        await jest.advanceTimersByTimeAsync(60 * MINUTE_MS)
+        expect(reads() - before).toBeLessThanOrEqual(8)
+        await expect(homekitRead(zoneTwoOn())).rejects.toBe(NO_RESPONSE)
+        const afterAnHour = reads()
+        await jest.advanceTimersByTimeAsync(120 * MINUTE_MS)
+        expect(reads() - afterAnHour).toBeLessThanOrEqual(4)
+
+        client.getDeviceStatus.mockImplementation(() => Promise.resolve(zoneTwo()))
+        await jest.advanceTimersByTimeAsync(30 * MINUTE_MS)
+        await expect(homekitRead(zoneTwoOn())).resolves.toBe(true)
+
+        // One refusal after that does not show.
+        client.getDeviceStatus
+          .mockImplementationOnce(() => Promise.reject(new AuthenticationError('Forbidden')))
+          .mockImplementationOnce(() => Promise.reject(new AuthenticationError('Forbidden')))
+        for (let seconds = 0; seconds < 600; seconds += 10) {
           await jest.advanceTimersByTimeAsync(10_000)
           await expect(homekitRead(zoneTwoOn())).resolves.toBe(true)
         }
@@ -489,7 +686,7 @@ describe('the state HomeKit reads', () => {
   it('is No Response after a failed write until the device is read again', async () => {
     await start()
     push().onConnectionChange(true)
-    client.setDeviceState.mockImplementation(() => Promise.reject(new ApiResponseError(502, 'Bad Gateway')))
+    failWrites()
 
     const write = homekitWrite(zoneTwoOn(), false)
     const failed = expect(write).rejects.toBe(NO_RESPONSE)
@@ -506,7 +703,7 @@ describe('the state HomeKit reads', () => {
     lists.set('100', [{ ...zoneOne(), power: 'OFF' }, zoneTwo()])
     await start()
     push().onConnectionChange(true)
-    client.setDeviceState.mockImplementation(() => Promise.reject(new ApiResponseError(502, 'Bad Gateway')))
+    failWrites()
     client.getDeviceStatus.mockImplementation(() => Promise.reject(new ApiResponseError(502, 'Bad Gateway')))
 
     const failed = expect(homekitWrite(zoneOneLevel(), 70)).rejects.toBe(NO_RESPONSE)
@@ -515,6 +712,20 @@ describe('the state HomeKit reads', () => {
 
     await expect(homekitRead(zoneOneOn())).rejects.toBe(NO_RESPONSE)
     await expect(homekitRead(zoneOneLevel())).rejects.toBe(NO_RESPONSE)
+  })
+
+  it('is still known after a write that was refused before anything was sent', async () => {
+    await start()
+    push().onConnectionChange(true)
+    await jest.advanceTimersByTimeAsync(31_000) // the first poll
+    // The client's own rate limit: it never calls onAttempt.
+    client.setDeviceState.mockImplementation(() => Promise.reject(new ApiResponseError(429, 'Rate limit exceeded')))
+
+    const failed = expect(homekitWrite(zoneOneOn(), false)).rejects.toBe(NO_RESPONSE)
+    await jest.advanceTimersByTimeAsync(100)
+    await failed
+
+    await expect(homekitRead(zoneOneOn())).resolves.toBe(true)
   })
 
   describe('after a change at the switch while a HomeKit write waits for its answer', () => {
@@ -548,20 +759,48 @@ describe('the state HomeKit reads', () => {
       expect(zoneOneOn().history.at(-1)).toBe(false)
     })
 
-    it('is what the write asked for when the write was sent again after the change', async () => {
-      let sendAgain: () => void = () => undefined
-      client.setDeviceState.mockImplementation((_id, _token, _state, options: { onAttempt: () => void }) => {
-        options.onAttempt()
-        sendAgain = options.onAttempt
-        return new Promise(resolve => {
-          answerWrite = () => resolve({})
+    it('is what the switch reported, and the write is not sent again, when no answer comes', async () => {
+      let options: WriteOptions | undefined
+      let timeOut: () => void = () => undefined
+      client.setDeviceState.mockImplementation((_id, _token, _state, given: WriteOptions) => {
+        options = given
+        given.onAttempt()
+        return new Promise((_resolve, reject) => {
+          timeOut = () => reject(new TimeoutError(2500))
         })
+      })
+      const failed = expect(homekitWrite(zoneOneOn(), true)).rejects.toBe(NO_RESPONSE)
+      await jest.advanceTimersByTimeAsync(1000)
+      // Turned on at the switch: a second request changes nothing.
+      sendPush({ id: '1001', power: 'ON', sender: 'switch', changeReason: 1 })
+      expect(options?.canRetry()).toBe(true)
+      sendPush({ id: '1001', power: 'OFF', sender: 'switch', changeReason: 1 })
+      expect(options?.canRetry()).toBe(false)
+      timeOut()
+      await failed
+      await expect(homekitRead(zoneOneOn())).resolves.toBe(false)
+
+      // The read after the failed write can still show what the write did.
+      client.getDeviceStatus.mockImplementation(() => Promise.resolve(zoneOne()))
+      await jest.advanceTimersByTimeAsync(4000)
+      await expect(homekitRead(zoneOneOn())).resolves.toBe(false)
+    })
+
+    it('is what the write asked for when it was sent again, with a new token, after the change', async () => {
+      let refuse: () => void = () => undefined
+      client.setDeviceState.mockImplementationOnce((_id, _token, _state, options: WriteOptions) => {
+        options.onAttempt()
+        return new Promise((_resolve, reject) => {
+          refuse = () => reject(new AuthenticationError('Unauthorized'))
+        })
+      }).mockImplementationOnce((_id, _token, _state, options: WriteOptions) => {
+        options.onAttempt()
+        return Promise.resolve({})
       })
       const write = homekitWrite(zoneOneOn(), true)
       await jest.advanceTimersByTimeAsync(1500)
       sendPush({ id: '1001', power: 'OFF', sender: 'switch', changeReason: 1 })
-      sendAgain()
-      answerWrite()
+      refuse()
       await write
 
       await expect(homekitRead(zoneOneOn())).resolves.toBe(true)

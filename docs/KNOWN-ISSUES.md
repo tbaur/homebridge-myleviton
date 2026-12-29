@@ -67,7 +67,7 @@ The `ws` library surfaces the failed handshake as an `error` event; the plugin l
 2. Reconnects with exponential backoff: 1s → 2s → 4s … capped at **60s**. The backoff resets only after the server sends `ready`, so a server that accepts the connection and then drops it keeps backing off.
 3. After **10** quick attempts, continues retrying every **60s** indefinitely (long-tail retry)
 4. Keeps **REST polling** (default every **30s**) so HomeKit state stays current while push reconnects
-5. Re-reads every device as soon as the WebSocket reconnects, so changes made during the drop show up within seconds instead of at the next poll
+5. Re-reads every device as soon as the WebSocket reconnects, so changes made during the drop show up within seconds instead of at the next poll, and once more a minute later, because Leviton's answers can lag a change
 6. Does not report the cloud as offline for the deliberate reconnect after a token refresh, and re-reads every device after it too
 
 ### When to ignore it
@@ -130,10 +130,10 @@ The plugin does not answer HomeKit before Leviton confirms the change. If it did
 ### What the plugin does
 
 1. Finishes every write within **8 seconds**, below HomeKit's 9-second limit, so HomeKit always gets the real result
-2. Gives each attempt **2.5 seconds**. An attempt that gets no answer, a network error or a 5xx is sent again after a short pause (250 ms, then twice as long each time), up to 5 attempts as long as they fit in the 8 seconds. During a load balancer burst about half of requests fail, so a second or third attempt usually gets through. A slow attempt that Leviton applies after all means the switch gets the same command twice; that only matters if someone changes the switch in those same few seconds.
+2. Gives each attempt **2.5 seconds**. An attempt that gets no answer, a network error or a 5xx is sent again after a short pause (250 ms, then twice as long each time), up to 5 attempts as long as they fit in the 8 seconds. During a load balancer burst about half of requests fail, so a second or third attempt usually gets through. A slow attempt that Leviton applies after all means the switch gets the same command twice. When somebody changes the switch to something else in those same few seconds, the command is not sent again, so it does not undo that: the write fails, and Home shows what the switch reported.
 3. Never holds a write back because other requests failed: during a load balancer burst about half of requests still succeed
 4. Counts a write as done as soon as Leviton's echo of the command on the WebSocket shows the requested state, even when the answer to the request itself is late. When a request had to be sent again, the log then says `<name>: ON 30% (HomeKit | 2614ms, 2 attempts, ws confirmed)`. Leviton can echo a change with a level as two updates, and the write is done once both have come. The switch's own reports never count, because they can come many seconds later and describe an earlier command. A status read never counts either, because Leviton's REST answers can lag the switch by seconds. A write that starts within 11 seconds of another write to the same light waits for Leviton's answer, because the echo it sees may be the earlier write's.
-5. If Leviton has not confirmed the change within 8 seconds, cancels the request and reports a failure; Home shows No Response until the device is read again, because Leviton may have applied the change, and the log shows `<name>: ON (HomeKit) failed after ...`
+5. If Leviton has not confirmed the change within 8 seconds, cancels the request and reports a failure; Home shows No Response until the device is read again, because Leviton may have applied the change (a change that was never sent leaves the state as it was), and the log shows `<name>: ON (HomeKit) failed after ...`
 6. Re-reads that device **3 seconds** after a failed write, because Leviton sometimes applies a change after the request failed
 7. During startup, waits for the sign-in to My Leviton before sending a write, within the same 8 seconds; if the sign-in does not finish, the write fails with `not signed in to My Leviton yet`
 
@@ -192,7 +192,7 @@ No matching **warn** or **error** line appears in the log at default `loglevel: 
 
 ### What it means
 
-The `err` counter tracks **failed logical REST requests** (after retries are exhausted): timeouts, network blips, Leviton 5xx responses, or an answer that cannot be parsed. A HomeKit change that Leviton's WebSocket update confirms before its request is answered is not an error, even though the plugin stops that request. Each poll reads one device list per residence: about 30 an hour per residence while the WebSocket is connected (the default `connectedPollInterval` of 120 seconds), and 120 an hour while it is down. Each HomeKit change adds one request. An occasional error among them is an isolated transient failure.
+The `err` counter tracks **failed logical REST requests** (after retries are exhausted): timeouts, network blips, Leviton 5xx responses, or an answer that cannot be parsed. A HomeKit change that Leviton's WebSocket update confirms before its request is answered is not an error, even though the plugin stops that request. Each poll reads one device list per residence: about 30 an hour per residence while the WebSocket is connected (the default `connectedPollInterval` of 120 seconds), and 120 an hour while it is down. Each reconnect adds two requests per residence. A device that is read on its own adds about 40 an hour, and makes the lists about 40 an hour too. Each HomeKit change adds one request. An occasional error among them is an isolated transient failure.
 
 Each poll reads each residence's device list once. A list that cannot be read is logged at **`debug`** only:
 

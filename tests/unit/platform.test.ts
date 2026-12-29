@@ -2538,13 +2538,14 @@ describe('Latency logging', () => {
         const { mockLog, mockAPI, mockClient } = setupMocks()
         const platform = new LevitonDecoraSmartPlatform(mockLog, validConfig, mockAPI)
         const internals = platform as unknown as {
-          lastPushes: Map<string, { at: number; power?: string }>
+          recordTrustedState: (id: string, state: { power: string }) => void
           currentLoginResponse: unknown
           fetchAndApplyDeviceStatus: (d: typeof device) => Promise<void>
         }
         internals.currentLoginResponse = { id: 'test-token', userId: 'user-123' }
         // Trusted a second before the read, so the read disagrees rather than being overtaken.
-        internals.lastPushes.set('dev-1', { at: Date.now() - 1000, power: 'ON' })
+        internals.recordTrustedState('dev-1', { power: 'ON' })
+        await jest.advanceTimersByTimeAsync(1000)
         mockClient.getDeviceStatus.mockResolvedValue({ power: 'OFF', brightness: 50 })
 
         await internals.fetchAndApplyDeviceStatus(device)
@@ -3735,10 +3736,11 @@ describe('Write budget, failed-write re-read, and reconnect resync', () => {
     const tick = async (seconds: number): Promise<void> => {
       await jest.advanceTimersByTimeAsync(seconds * 1000)
     }
-    const polls = (): number => mocks.mockClient.getDeviceStatus.mock.calls.length
+    const polls = (): number => mocks.mockClient.getDevices.mock.calls.length
 
     beforeEach(() => {
-      mocks.mockClient.getDeviceStatus.mockResolvedValue({ power: 'OFF' })
+      Object.assign(internals, { pollResidenceIds: ['100'], deviceResidence: new Map([[device.id, '100']]) })
+      mocks.mockClient.getDevices.mockResolvedValue([{ ...device, power: 'OFF' }])
       ;(internals as unknown as { startPolling: () => void }).startPolling()
     })
 
@@ -3761,11 +3763,16 @@ describe('Write budget, failed-write re-read, and reconnect resync', () => {
       expect(polls()).toBe(2)
     })
 
-    it('polls every 30s while the WebSocket is not subscribed to a device', async () => {
+    it('polls every 90s while the WebSocket is not subscribed to a device', async () => {
       internals.handleWsConnectionChange(true)
-      await tick(90)
+      await tick(30)
+      expect(polls()).toBe(1)
 
-      expect(polls()).toBe(3)
+      await tick(60)
+      expect(polls()).toBe(1)
+
+      await tick(30)
+      expect(polls()).toBe(2)
     })
 
     it('goes back to 30s polls as soon as the WebSocket drops', async () => {
