@@ -5,6 +5,21 @@ All notable changes to homebridge-myleviton will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.5.4](https://github.com/tbaur/homebridge-myleviton/compare/v4.5.3...v4.5.4) (2026-12-29)
+
+
+### Bug Fixes
+
+* keep a press at the switch when a slower HomeKit change finishes after it ([13166d5](https://github.com/tbaur/homebridge-myleviton/commit/13166d55ae8ef2387e7d73b42157bbe8c2aa55d5))
+* keep account, person and residence ids out of the log ([13166d5](https://github.com/tbaur/homebridge-myleviton/commit/13166d55ae8ef2387e7d73b42157bbe8c2aa55d5))
+* keep and repair an accessory whose saved details are damaged ([13166d5](https://github.com/tbaur/homebridge-myleviton/commit/13166d55ae8ef2387e7d73b42157bbe8c2aa55d5))
+* keep the accessories of a residence that is now only shared with you ([13166d5](https://github.com/tbaur/homebridge-myleviton/commit/13166d55ae8ef2387e7d73b42157bbe8c2aa55d5))
+* load the rest of the account when part of it fails at startup ([13166d5](https://github.com/tbaur/homebridge-myleviton/commit/13166d55ae8ef2387e7d73b42157bbe8c2aa55d5))
+* read every device again after a token refresh replaces the live connection ([13166d5](https://github.com/tbaur/homebridge-myleviton/commit/13166d55ae8ef2387e7d73b42157bbe8c2aa55d5))
+* report an outage on the connectivity sensor after a restart ([13166d5](https://github.com/tbaur/homebridge-myleviton/commit/13166d55ae8ef2387e7d73b42157bbe8c2aa55d5))
+* show No Response, not an old state, when Leviton is unreachable ([#203](https://github.com/tbaur/homebridge-myleviton/issues/203)) ([13166d5](https://github.com/tbaur/homebridge-myleviton/commit/13166d55ae8ef2387e7d73b42157bbe8c2aa55d5))
+* stop telling HomeKit "no motion", "off" or 1% when Leviton did not say so ([13166d5](https://github.com/tbaur/homebridge-myleviton/commit/13166d55ae8ef2387e7d73b42157bbe8c2aa55d5))
+
 ## [4.5.3](https://github.com/tbaur/homebridge-myleviton/compare/v4.5.2...v4.5.3) (2026-12-29)
 
 
