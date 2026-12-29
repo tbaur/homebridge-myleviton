@@ -5,6 +5,13 @@ All notable changes to homebridge-myleviton will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.5.2](https://github.com/tbaur/homebridge-myleviton/compare/v4.5.1...v4.5.2) (2026-12-29)
+
+
+### Bug Fixes
+
+* declare HomeKit (HAP) support in the package keywords ([#199](https://github.com/tbaur/homebridge-myleviton/issues/199)) ([be73d34](https://github.com/tbaur/homebridge-myleviton/commit/be73d34bcd545db5effd68261fc83c97e1479a02))
+
 ## [4.5.1](https://github.com/tbaur/homebridge-myleviton/compare/v4.5.0...v4.5.1) (2026-12-20)
 
 
