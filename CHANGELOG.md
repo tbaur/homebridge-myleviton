@@ -5,6 +5,22 @@ All notable changes to homebridge-myleviton will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.5.5](https://github.com/tbaur/homebridge-myleviton/compare/v4.5.4...v4.5.5) (2026-12-29)
+
+
+### Bug Fixes
+
+* ask Leviton far less often for devices without live updates ([#205](https://github.com/tbaur/homebridge-myleviton/issues/205)) ([c53f0fa](https://github.com/tbaur/homebridge-myleviton/commit/c53f0fa3299fc1ae990e65f6f317132c1a00d4a8))
+* do not turn a light back on that was just turned off at the switch ([c53f0fa](https://github.com/tbaur/homebridge-myleviton/commit/c53f0fa3299fc1ae990e65f6f317132c1a00d4a8))
+* keep a known state when a HomeKit change was never sent ([c53f0fa](https://github.com/tbaur/homebridge-myleviton/commit/c53f0fa3299fc1ae990e65f6f317132c1a00d4a8))
+* poll less often for a home that is no longer in your account ([c53f0fa](https://github.com/tbaur/homebridge-myleviton/commit/c53f0fa3299fc1ae990e65f6f317132c1a00d4a8))
+* show a change just before a reconnect that Leviton reports late ([c53f0fa](https://github.com/tbaur/homebridge-myleviton/commit/c53f0fa3299fc1ae990e65f6f317132c1a00d4a8))
+* show a change that a connection drop hid while motion is reported ([c53f0fa](https://github.com/tbaur/homebridge-myleviton/commit/c53f0fa3299fc1ae990e65f6f317132c1a00d4a8))
+* show a press at the switch that follows a failed HomeKit change ([c53f0fa](https://github.com/tbaur/homebridge-myleviton/commit/c53f0fa3299fc1ae990e65f6f317132c1a00d4a8))
+* show No Response when the only check that worked came right after a reconnect ([c53f0fa](https://github.com/tbaur/homebridge-myleviton/commit/c53f0fa3299fc1ae990e65f6f317132c1a00d4a8))
+* show the devices of a shared home while Leviton refuses another home ([c53f0fa](https://github.com/tbaur/homebridge-myleviton/commit/c53f0fa3299fc1ae990e65f6f317132c1a00d4a8))
+* stay live when one device list from Leviton is empty or incomplete ([c53f0fa](https://github.com/tbaur/homebridge-myleviton/commit/c53f0fa3299fc1ae990e65f6f317132c1a00d4a8))
+
 ## [4.5.4](https://github.com/tbaur/homebridge-myleviton/compare/v4.5.3...v4.5.4) (2026-12-29)
 
 
