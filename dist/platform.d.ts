@@ -47,6 +47,10 @@ export declare class LevitonDecoraSmartPlatform {
     private deviceResidence;
     /** Polls in a row in which each residence's device list could not be read. */
     private readonly residenceListFailures;
+    /** Those of them that Leviton refuses, or does not know (404). */
+    private readonly refusedLists;
+    /** True when a residence is only shared with the user, so its devices are in no list. */
+    private hasSharedResidence;
     /**
      * Each listed device's record from the discovery in progress, with the time
      * its list was requested. Setup uses it instead of reading each device.
@@ -87,6 +91,7 @@ export declare class LevitonDecoraSmartPlatform {
     private readonly trustExpiryReads;
     private writeRecheckTimers;
     private lastPushes;
+    private lastSwitchDeliveryMs;
     private lastPollCycleStartedAt;
     private readonly lastReadAt;
     private readonly lastSingleReadAt;
@@ -396,6 +401,12 @@ export declare class LevitonDecoraSmartPlatform {
     private isCoveredByPush;
     private isSubscribed;
     /**
+     * The time a status read counts from: when it was sent. Just after a reconnect
+     * it can still describe the time before that, so the WebSocket does not cover
+     * it yet. A device that the WebSocket never covers has no use for that.
+     */
+    private reportTimeOf;
+    /**
      * True while HomeKit's value for one part of a device's state can be shown as
      * current. Leviton must have reported it in this run. After that it stays
      * current while the WebSocket covers it (see {@link isCoveredByPush}), and
@@ -576,11 +587,17 @@ export declare class LevitonDecoraSmartPlatform {
      *   reconnect (see {@link RECONNECT_REREAD_MS}), for example because that poll
      *   failed. Or it just went missing from its residence's list, which can be a
      *   wrong answer. The next poll can end that, so it comes at the short interval.
-     * - The WebSocket is not subscribed to it, or Leviton refuses its list. That can
-     *   last until the next startup, so it is only read often enough for its state
-     *   to stay known.
+     * - The WebSocket is not subscribed to it, or Leviton refuses its list or does
+     *   not know it. That can last until the next startup, so it is only read often
+     *   enough for its state to stay known.
      */
     private isEarlyPollDue;
+    /**
+     * True while a list fails that can have a device that is in no other list. One
+     * that Leviton refuses does not count when a residence is only shared: that one
+     * has no list, and its devices would never be read.
+     */
+    private hasFailedList;
     /**
      * True when a device that is in no list has to be read on its own in this poll.
      * One that Leviton keeps refusing waits twice as long each time.

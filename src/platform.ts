@@ -343,14 +343,17 @@ interface RunningDeviceWrite {
   replacedBy?: RunningDeviceWrite
   /** Set once this write has its outcome. */
   outcome?: { error?: Error }
+  /** True once this write, or one it replaced, was sent: Leviton may have applied it. */
+  isSent?: boolean
   /**
    * Given each WebSocket update for the device while the write runs, with the
-   * time it arrived. Ends the write as done once Leviton's echoes of the
-   * command show what the write asked for, and keeps what the switch reports
-   * after a change of its own. Status reads never confirm a write: Leviton's
-   * REST answers can lag the switch by seconds.
+   * time it arrived and the latest time the change can have been made. Ends the
+   * write as done once Leviton's echoes of the command show what the write asked
+   * for, and keeps what the switch reports after a change of its own. Status
+   * reads never confirm a write: Leviton's REST answers can lag the switch by
+   * seconds.
    */
-  onReport?: (report: WebSocketPayload, reportedAt: number) => void
+  onReport?: (report: WebSocketPayload, reportedAt: number, changedAt: number) => void
 }
 
 /**
@@ -374,6 +377,14 @@ function reportShowsWrite(
     }
   }
   return target.power !== undefined || target.brightness !== undefined
+}
+
+/** A power and level, with those of a newer report in their place. */
+function withReport(
+  known: { power?: PowerState; brightness?: number } | undefined,
+  report: WebSocketPayload,
+): { power?: PowerState; brightness?: number } {
+  return { power: report.power ?? known?.power, brightness: report.brightness ?? known?.brightness }
 }
 
 let hap: HAP
@@ -446,6 +457,10 @@ export class LevitonDecoraSmartPlatform {
   private deviceResidence = new Map<string, string>()
   /** Polls in a row in which each residence's device list could not be read. */
   private readonly residenceListFailures = new Map<string, number>()
+  /** Those of them that Leviton refuses, or does not know (404). */
+  private readonly refusedLists = new Set<string>()
+  /** True when a residence is only shared with the user, so its devices are in no list. */
+  private hasSharedResidence = false
   /**
    * Each listed device's record from the discovery in progress, with the time
    * its list was requested. Setup uses it instead of reading each device.
@@ -519,6 +534,9 @@ export class LevitonDecoraSmartPlatform {
   // read that disagrees with a value inside that value's PUSH_TRUST_WINDOW_MS is
   // dropped as stale.
   private lastPushes: Map<string, TrustedState & { at: number }> = new Map()
+  // How long the last switch report took, by Leviton's clock and this one. A
+  // report that took longer is that much late, also when the clocks differ.
+  private lastSwitchDeliveryMs: number | null = null
   private lastPollCycleStartedAt = 0
   // When the last status read that was applied to each device was sent.
   private readonly lastReadAt = new Map<string, number>()
@@ -1078,6 +1096,7 @@ export class LevitonDecoraSmartPlatform {
       }
     }
 
+    this.hasSharedResidence = hasSharedResidence
     if (hasSharedResidence) {
       incomplete.push('a residence is shared with you directly, which the plugin does not read')
     }
@@ -1263,13 +1282,16 @@ export class LevitonDecoraSmartPlatform {
     const deviceId = String(payload.id)
     const receivedAt = Date.now()
     this.recordTrustedState(deviceId, payload)
-    this.runningWrites.get(deviceId)?.onReport?.(payload, receivedAt)
+    const elapsed = payload.lastUpdated === undefined ? undefined : receivedAt - payload.lastUpdated
+    const delivery = elapsed !== undefined && elapsed >= 0 && elapsed <= MAX_DELIVERY_MS ? elapsed : undefined
+    const lateBy = delivery === undefined || this.lastSwitchDeliveryMs === null ? 0 : Math.max(0, delivery - this.lastSwitchDeliveryMs)
+    this.runningWrites.get(deviceId)?.onReport?.(payload, receivedAt, receivedAt - lateBy)
+    if (delivery !== undefined && payload.sender === 'switch') {
+      this.lastSwitchDeliveryMs = delivery
+    }
 
     const source = this.classifyPush(deviceId, payload, receivedAt)
-    const delivery = payload.lastUpdated === undefined ? undefined : receivedAt - payload.lastUpdated
-    const timing = delivery !== undefined && delivery >= 0 && delivery <= MAX_DELIVERY_MS
-      ? `Delivery: ${delivery}ms`
-      : undefined
+    const timing = delivery === undefined ? undefined : `Delivery: ${delivery}ms`
 
     // A change the switch made itself is a real change even right after a
     // HomeKit write. The switch's reports after it describe the switch, not the
@@ -1277,6 +1299,8 @@ export class LevitonDecoraSmartPlatform {
     const switchOwnChange = isSwitchOwnChange(payload)
     if (switchOwnChange) {
       this.switchActedSinceWrite.add(deviceId)
+      // A read that still shows what a failed write asked for is now out of date.
+      this.failedWriteTargets.delete(deviceId)
     }
 
     this.applyDeviceUpdate(payload, { source, timing, switchOwnChange })
@@ -2182,11 +2206,11 @@ export class LevitonDecoraSmartPlatform {
       if (!readStatus) {
         // A HomeKit write is newer than the list. It changes only power and level.
         const { power: _power, brightness: _brightness, ...rest } = state
-        this.noteStateReport(device.id, rest, listed.requestedAt)
+        this.noteStateReport(device.id, rest, this.reportTimeOf(device.id, listed.requestedAt))
         return { ...cached, ...rest }
       }
       const reported = { ...this.stateReports.get(String(device.id)) }
-      this.noteStateReport(device.id, state, listed.requestedAt)
+      this.noteStateReport(device.id, state, this.reportTimeOf(device.id, listed.requestedAt))
       if (state.power !== undefined && this.isStaleStatus(device.id, listed.requestedAt, state) !== 'fresh') {
         // A WebSocket update or confirmed write came after the list was
         // requested: keep the list's level range, but not its power or level.
@@ -2210,7 +2234,7 @@ export class LevitonDecoraSmartPlatform {
       const raw = await this.withTokenRetry(token => this.client.getDeviceStatus(device.id, token), String(device.id))
       this.noteDeviceRequestSucceeded()
       const state = this.stateFromRead(device, raw)
-      this.noteStateReport(device.id, state, requestedAt)
+      this.noteStateReport(device.id, state, this.reportTimeOf(device.id, requestedAt))
       return { ...cached, ...state }
     } catch (err) {
       this.log.error(`Failed to get status for ${device.name}: ${sanitizeError(err)}`)
@@ -2279,6 +2303,18 @@ export class LevitonDecoraSmartPlatform {
 
   private isSubscribed(deviceId: string): boolean {
     return this.subscribedDevices.some(device => String(device.id) === deviceId)
+  }
+
+  /**
+   * The time a status read counts from: when it was sent. Just after a reconnect
+   * it can still describe the time before that, so the WebSocket does not cover
+   * it yet. A device that the WebSocket never covers has no use for that.
+   */
+  private reportTimeOf(deviceId: string | number, requestedAt: number): number {
+    if (this.pushReadyAt === null || requestedAt >= this.rereadDueAt || !this.isSubscribed(String(deviceId))) {
+      return requestedAt
+    }
+    return Math.min(requestedAt, this.pushReadyAt - 1)
   }
 
   /**
@@ -2595,8 +2631,8 @@ export class LevitonDecoraSmartPlatform {
     const key = String(device.id)
     const generation = (this.writeGeneration.get(key) ?? 0) + 1
     this.writeGeneration.set(key, generation)
-    const running: RunningDeviceWrite = { replaced: [] }
     const previous = this.runningWrites.get(key)
+    const running: RunningDeviceWrite = { replaced: [], isSent: previous?.isSent }
     if (previous) {
       previous.replacedBy = running
     }
@@ -2661,28 +2697,34 @@ export class LevitonDecoraSmartPlatform {
     const mayEchoEarlierWrite = lastWriteAt !== undefined && startTime - lastWriteAt < EARLIER_WRITE_ECHO_MS
     this.lastWriteActivity.set(key, startTime)
     let sentAt: number | undefined
+    let lastSentAt = 0
     let confirmedByReport = false
     const echoed: { power?: PowerState; brightness?: number } = {}
     // What the switch reported from its own first change after the request was
     // last sent, such as a paddle press. It is newer than the write.
     let changedAtSwitch: { power?: PowerState; brightness?: number } | undefined
+    // What its own changes since the first request asked for. Only they stop a
+    // retry: any other report can be the echo of an older HomeKit change.
+    let madeAtSwitch: { power?: PowerState; brightness?: number } | undefined
     // A level sent without power turns the light on.
     const writtenPower = state.power ?? (state.brightness !== undefined && state.brightness > 0 ? POWER_ON : undefined)
     const isUndoneAtSwitch = (): boolean => {
-      const { power, brightness } = changedAtSwitch ?? {}
+      const { power, brightness } = madeAtSwitch ?? {}
       return (power !== undefined && writtenPower !== undefined && power !== writtenPower)
         || (brightness !== undefined && state.brightness !== undefined && brightness !== state.brightness)
     }
     const confirmed = new Promise<void>(resolve => {
-      running.onReport = (report, reportedAt) => {
+      running.onReport = (report, reportedAt, changedAt) => {
         if (sentAt === undefined || reportedAt < sentAt) {
           return
         }
-        if (changedAtSwitch || isSwitchOwnChange(report)) {
-          changedAtSwitch = {
-            power: report.power ?? changedAtSwitch?.power,
-            brightness: report.brightness ?? changedAtSwitch?.brightness,
-          }
+        // A press can be reported after a request that was sent later.
+        const isOwnChange = isSwitchOwnChange(report)
+        if (isOwnChange && changedAt >= sentAt) {
+          madeAtSwitch = withReport(madeAtSwitch, report)
+        }
+        if (changedAtSwitch || (isOwnChange && changedAt >= lastSentAt)) {
+          changedAtSwitch = withReport(changedAtSwitch, report)
         }
         if (mayEchoEarlierWrite) {
           return
@@ -2708,15 +2750,20 @@ export class LevitonDecoraSmartPlatform {
         signal =>
           this.waitForFirstSignIn(signal).then(() =>
             this.withTokenRetry(async token => {
+              // Sent again, it would undo what somebody just did at the switch.
+              if (isUndoneAtSwitch()) {
+                throw new Error('the switch was changed before it could be sent again')
+              }
               sentAt ??= Date.now()
               await this.client.setDeviceState(device.id, token, state, {
                 signal,
-                // Sent again, it would undo what somebody just did at the switch.
                 canRetry: () => isCurrent() && !isUndoneAtSwitch(),
                 attemptTimeoutMs: WRITE_ATTEMPT_TIMEOUT_MS,
                 maxAttempts: WRITE_MAX_ATTEMPTS,
                 onAttempt: () => {
                   attempts++
+                  lastSentAt = Date.now()
+                  running.isSent = true
                   changedAtSwitch = undefined
                 },
               })
@@ -2783,13 +2830,14 @@ export class LevitonDecoraSmartPlatform {
         deviceId: device.id,
         operation,
       })
-      if (isUndoneAtSwitch()) {
+      if (changedAtSwitch && isUndoneAtSwitch()) {
         // The switch has said since what it does.
         this.failedWriteTargets.delete(key)
-      } else if (attempts > 0) {
-        // Leviton may have applied it anyway; the re-read accepts a status that
-        // matches it, even against a trusted earlier state.
-        this.forgetStateReport(key, state)
+      } else if (running.isSent) {
+        // Leviton may have applied it anyway, or the write it replaced; the
+        // re-read accepts a status that matches it, even against a trusted
+        // earlier state.
+        this.forgetStateReport(key, { ...replaced, ...state })
         this.failedWriteTargets.set(key, state)
       }
       answer(new Error(message))
@@ -3344,9 +3392,9 @@ export class LevitonDecoraSmartPlatform {
    *   reconnect (see {@link RECONNECT_REREAD_MS}), for example because that poll
    *   failed. Or it just went missing from its residence's list, which can be a
    *   wrong answer. The next poll can end that, so it comes at the short interval.
-   * - The WebSocket is not subscribed to it, or Leviton refuses its list. That can
-   *   last until the next startup, so it is only read often enough for its state
-   *   to stay known.
+   * - The WebSocket is not subscribed to it, or Leviton refuses its list or does
+   *   not know it. That can last until the next startup, so it is only read often
+   *   enough for its state to stay known.
    */
   private isEarlyPollDue(): boolean {
     const isLongestIntervalOver = this.isReadDue(this.lastPollCycleStartedAt, this.uncoveredReadIntervalMs())
@@ -3359,14 +3407,24 @@ export class LevitonDecoraSmartPlatform {
       const residenceId = this.deviceResidence.get(key)
       if (residenceId === undefined) {
         // While a list fails, a poll does not read it on its own.
-        return this.isSingleReadDue(key) && (this.residenceListFailures.size === 0 || isLongestIntervalOver)
+        return this.isSingleReadDue(key) && (!this.hasFailedList() || isLongestIntervalOver)
       }
       const readAt = this.lastReadAt.get(key) ?? 0
       if (this.isCoveredByPush(key, readAt) && (readAt >= this.rereadDueAt || Date.now() < this.rereadDueAt)) {
         return false
       }
-      return isLongestIntervalOver || (this.isSubscribed(key) && !this.refusedResources.has(`residence:${residenceId}`))
+      return isLongestIntervalOver || (this.isSubscribed(key) && !this.refusedLists.has(residenceId))
     })
+  }
+
+  /**
+   * True while a list fails that can have a device that is in no other list. One
+   * that Leviton refuses does not count when a residence is only shared: that one
+   * has no list, and its devices would never be read.
+   */
+  private hasFailedList(): boolean {
+    return this.pollResidenceIds.some(id =>
+      this.residenceListFailures.has(id) && !(this.hasSharedResidence && this.refusedLists.has(id)))
   }
 
   /**
@@ -3465,8 +3523,7 @@ export class LevitonDecoraSmartPlatform {
    */
   private applyStatusRead(device: DeviceInfo, raw: unknown, requestedAt: number): void {
     const { state, invalid } = readDeviceState(raw)
-    // Just after a reconnect, it can still describe the time before that.
-    const reportedAt = this.pushReadyAt !== null && requestedAt < this.rereadDueAt ? Math.min(requestedAt, this.pushReadyAt - 1) : requestedAt
+    const reportedAt = this.reportTimeOf(device.id, requestedAt)
     if (invalid.length > 0) {
       this.log.debug(`Ignored a power or level that is not valid in the status read for ${device.name}: ${invalid.join(', ')}`)
     }
@@ -3602,19 +3659,17 @@ export class LevitonDecoraSmartPlatform {
     const targetsById = new Map(pollTargets.map(device => [String(device.id), device]))
     const listed = new Map<string, { device: DeviceInfo; record: unknown; residenceId: string; requestedAt: number }>()
     const listedResidences = new Set<string>()
-    const failedResidences = new Set<string>()
     for (const residenceId of this.pollResidenceIds) {
       const requestedAt = Date.now()
+      const resource = `residence:${residenceId}`
       let records: unknown
       try {
-        records = await this.withTokenRetry(token => this.client.getDevices(residenceId, token), `residence:${residenceId}`)
+        records = await this.withTokenRetry(token => this.client.getDevices(residenceId, token), resource)
       } catch (err) {
-        failedResidences.add(residenceId)
-        this.noteResidenceListFailed(residenceId, sanitizeError(err))
+        this.noteResidenceListFailed(residenceId, sanitizeError(err), !this.isWorthRetrying(err, resource))
         continue
       }
       if (!Array.isArray(records)) {
-        failedResidences.add(residenceId)
         this.noteResidenceListFailed(residenceId, 'the answer was not a list')
         continue
       }
@@ -3655,7 +3710,7 @@ export class LevitonDecoraSmartPlatform {
         if (!this.unlistedSince.has(id)) {
           this.unlistedSince.set(id, Date.now())
         }
-      } else if (failedResidences.size > 0) {
+      } else if (this.hasFailedList()) {
         // Its list failed, or it may be in a list that failed: keep what Home
         // shows, rather than reading devices one by one during an outage.
         pollFailed++
@@ -3677,7 +3732,7 @@ export class LevitonDecoraSmartPlatform {
         pollFailed++
         this.log.debug(`Polling skipped for ${device.name}: ${sanitizeError(err)}`)
         const id = String(device.id)
-        if (this.refusedResources.has(id)) {
+        if (err instanceof AuthenticationError && this.refusedResources.has(id)) {
           this.refusedSingleReads.set(id, (this.refusedSingleReads.get(id) ?? 0) + 1)
         }
         // A device that was not in the device list and that Leviton does not
@@ -3718,9 +3773,14 @@ export class LevitonDecoraSmartPlatform {
    * A residence's device list could not be read in a poll. Its devices keep
    * what Home shows; after a few polls in a row the log says so once.
    */
-  private noteResidenceListFailed(residenceId: string, reason: string): void {
+  private noteResidenceListFailed(residenceId: string, reason: string, isRefused = false): void {
     const failures = (this.residenceListFailures.get(residenceId) ?? 0) + 1
     this.residenceListFailures.set(residenceId, failures)
+    if (isRefused) {
+      this.refusedLists.add(residenceId)
+    } else {
+      this.refusedLists.delete(residenceId)
+    }
     const message = `Could not read the device list for residence ${this.logNumber('residence', residenceId)}`
     this.log.debug(`${message}: ${reason}`)
     if (failures === RESIDENCE_LIST_WARN_AFTER) {
@@ -3732,6 +3792,7 @@ export class LevitonDecoraSmartPlatform {
   private noteResidenceListRead(residenceId: string): void {
     const failures = this.residenceListFailures.get(residenceId) ?? 0
     this.residenceListFailures.delete(residenceId)
+    this.refusedLists.delete(residenceId)
     if (failures >= RESIDENCE_LIST_WARN_AFTER) {
       this.log.info(`The device list for residence ${this.logNumber('residence', residenceId)} can be read again`)
     }
@@ -3973,6 +4034,8 @@ export class LevitonDecoraSmartPlatform {
     this.rereadDueAt = Date.now() + RECONNECT_REREAD_MS
     this.reconnectRereadTimer = setTimeout(() => {
       this.reconnectRereadTimer = null
+      // A timer can run a moment before the clock says so; this poll counts.
+      this.rereadDueAt = Math.min(this.rereadDueAt, Date.now())
       void this.runPollCycle('reconnect')
     }, RECONNECT_REREAD_MS)
   }
