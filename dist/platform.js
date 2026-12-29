@@ -131,6 +131,10 @@ const MAX_DELIVERY_MS = 60_000;
 // disagrees with it is treated as stale (and the device is read again once the
 // window ends).
 const PUSH_TRUST_WINDOW_MS = 60_000;
+// Because of that lag, a read this soon after a reconnect can miss a change made
+// just before it, which nothing pushes later. One more read after this time
+// shows it.
+const RECONNECT_REREAD_MS = 60_000;
 // While the WebSocket is connected it delivers changes, so status reads only
 // need to catch the rare missed message.
 const DEFAULT_CONNECTED_POLL_INTERVAL_SEC = 120;
@@ -145,6 +149,9 @@ const STATE_WINDOW_SEC = 240;
 // With a long poll interval the window is two polls and this much more, so one
 // failed poll does not show while the next one waits for its answer.
 const POLL_ANSWER_MARGIN_SEC = 30;
+// A device that is read on its own and that Leviton refuses, also with a new
+// token, is asked for less and less often, down to once in this time.
+const MAX_REFUSED_READ_INTERVAL_MS = 30 * 60 * 1000;
 const CHANGE_SOURCE_LABELS = {
     atSwitch: 'At switch',
     switchCommand: 'Switch applied command',
@@ -294,6 +301,10 @@ function reportShowsWrite(report, target) {
     }
     return target.power !== undefined || target.brightness !== undefined;
 }
+/** A power and level, with those of a newer report in their place. */
+function withReport(known, report) {
+    return { power: report.power ?? known?.power, brightness: report.brightness ?? known?.brightness };
+}
 let hap;
 /**
  * Leviton Decora Smart Platform for Homebridge
@@ -359,6 +370,10 @@ class LevitonDecoraSmartPlatform {
     deviceResidence = new Map();
     /** Polls in a row in which each residence's device list could not be read. */
     residenceListFailures = new Map();
+    /** Those of them that Leviton refuses, or does not know (404). */
+    refusedLists = new Set();
+    /** True when a residence is only shared with the user, so its devices are in no list. */
+    hasSharedResidence = false;
     /**
      * Each listed device's record from the discovery in progress, with the time
      * its list was requested. Setup uses it instead of reading each device.
@@ -419,10 +434,24 @@ class LevitonDecoraSmartPlatform {
     // Pending re-reads after failed writes, keyed by device id
     writeRecheckTimers = new Map();
     // Latest trusted state per device (from a WebSocket update or a confirmed
-    // HomeKit write) and when it was recorded. A status read that disagrees with
-    // it inside PUSH_TRUST_WINDOW_MS is dropped as stale.
+    // HomeKit write). `at` is when the last one came, whatever it said. A status
+    // read that disagrees with a value inside that value's PUSH_TRUST_WINDOW_MS is
+    // dropped as stale.
     lastPushes = new Map();
+    // How long the last switch report took, by Leviton's clock and this one. A
+    // report that took longer is that much late, also when the clocks differ.
+    lastSwitchDeliveryMs = null;
     lastPollCycleStartedAt = 0;
+    // When the last status read that was applied to each device was sent.
+    lastReadAt = new Map();
+    // When a poll last read each device that is in no list, answered or not.
+    lastSingleReadAt = new Map();
+    // How often in a row Leviton refused to read each of them.
+    refusedSingleReads = new Map();
+    // The one more poll after the last reconnect (see RECONNECT_REREAD_MS), and
+    // when it is due. A read sent before then does not count for the time since.
+    reconnectRereadTimer = null;
+    rereadDueAt = 0;
     // Cached accessories kept although an incomplete discovery did not list them,
     // and those Leviton then refused, which are no longer polled this run.
     unconfirmedDeviceIds = new Set();
@@ -912,6 +941,7 @@ class LevitonDecoraSmartPlatform {
                 residenceIds.add(id);
             }
         }
+        this.hasSharedResidence = hasSharedResidence;
         if (hasSharedResidence) {
             incomplete.push('a residence is shared with you directly, which the plugin does not read');
         }
@@ -1051,18 +1081,23 @@ class LevitonDecoraSmartPlatform {
     /**
      * Records the latest known state of a device (from a WebSocket update or a
      * confirmed HomeKit write). For {@link PUSH_TRUST_WINDOW_MS} afterwards, a
-     * status read that disagrees with it is treated as stale.
+     * status read that disagrees with it is treated as stale. A value keeps its own
+     * time: an update without it, such as motion, does not make it newer.
      */
     recordTrustedState(deviceId, state) {
         const now = Date.now();
         const previous = this.lastPushes.get(deviceId);
-        // Only a value that is itself still trusted is carried over.
-        const fresh = previous !== undefined && now - previous.at <= PUSH_TRUST_WINDOW_MS ? previous : undefined;
         this.lastPushes.set(deviceId, {
             at: now,
-            power: state.power ?? fresh?.power,
-            brightness: state.brightness ?? fresh?.brightness,
+            power: state.power === undefined ? previous?.power : { value: state.power, at: now },
+            brightness: state.brightness === undefined ? previous?.brightness : { value: state.brightness, at: now },
         });
+    }
+    /** The power and level of a device that were still trusted at `time`. */
+    trustedStateAt(deviceId, time) {
+        const push = this.lastPushes.get(String(deviceId));
+        const ifTrusted = (entry) => entry !== undefined && time - entry.at <= PUSH_TRUST_WINDOW_MS ? entry : undefined;
+        return { power: ifTrusted(push?.power), brightness: ifTrusted(push?.brightness) };
     }
     /**
      * Handles WebSocket update messages
@@ -1075,18 +1110,23 @@ class LevitonDecoraSmartPlatform {
         const deviceId = String(payload.id);
         const receivedAt = Date.now();
         this.recordTrustedState(deviceId, payload);
-        this.runningWrites.get(deviceId)?.onReport?.(payload, receivedAt);
+        const elapsed = payload.lastUpdated === undefined ? undefined : receivedAt - payload.lastUpdated;
+        const delivery = elapsed !== undefined && elapsed >= 0 && elapsed <= MAX_DELIVERY_MS ? elapsed : undefined;
+        const lateBy = delivery === undefined || this.lastSwitchDeliveryMs === null ? 0 : Math.max(0, delivery - this.lastSwitchDeliveryMs);
+        this.runningWrites.get(deviceId)?.onReport?.(payload, receivedAt, receivedAt - lateBy);
+        if (delivery !== undefined && payload.sender === 'switch') {
+            this.lastSwitchDeliveryMs = delivery;
+        }
         const source = this.classifyPush(deviceId, payload, receivedAt);
-        const delivery = payload.lastUpdated === undefined ? undefined : receivedAt - payload.lastUpdated;
-        const timing = delivery !== undefined && delivery >= 0 && delivery <= MAX_DELIVERY_MS
-            ? `Delivery: ${delivery}ms`
-            : undefined;
+        const timing = delivery === undefined ? undefined : `Delivery: ${delivery}ms`;
         // A change the switch made itself is a real change even right after a
         // HomeKit write. The switch's reports after it describe the switch, not the
         // write, until the next HomeKit write starts.
         const switchOwnChange = isSwitchOwnChange(payload);
         if (switchOwnChange) {
             this.switchActedSinceWrite.add(deviceId);
+            // A read that still shows what a failed write asked for is now out of date.
+            this.failedWriteTargets.delete(deviceId);
         }
         this.applyDeviceUpdate(payload, { source, timing, switchOwnChange });
     }
@@ -1890,22 +1930,22 @@ class LevitonDecoraSmartPlatform {
             if (!readStatus) {
                 // A HomeKit write is newer than the list. It changes only power and level.
                 const { power: _power, brightness: _brightness, ...rest } = state;
-                this.noteStateReport(device.id, rest, listed.requestedAt);
+                this.noteStateReport(device.id, rest, this.reportTimeOf(device.id, listed.requestedAt));
                 return { ...cached, ...rest };
             }
             const reported = { ...this.stateReports.get(String(device.id)) };
-            this.noteStateReport(device.id, state, listed.requestedAt);
+            this.noteStateReport(device.id, state, this.reportTimeOf(device.id, listed.requestedAt));
             if (state.power !== undefined && this.isStaleStatus(device.id, listed.requestedAt, state) !== 'fresh') {
                 // A WebSocket update or confirmed write came after the list was
                 // requested: keep the list's level range, but not its power or level.
                 this.log.debug(`Ignored the listed state for ${device.name}: a newer update arrived`);
-                const trusted = this.lastPushes.get(String(device.id));
+                const trusted = this.trustedStateAt(device.id, listed.requestedAt);
                 // HomeKit's own value counts only when it is from this run.
                 return {
                     ...cached,
                     ...state,
-                    power: trusted?.power ?? (reported.power === undefined ? undefined : cached.power) ?? state.power,
-                    brightness: trusted?.brightness ?? (reported.level === undefined ? undefined : cached.brightness) ?? state.brightness,
+                    power: trusted.power?.value ?? (reported.power === undefined ? undefined : cached.power) ?? state.power,
+                    brightness: trusted.brightness?.value ?? (reported.level === undefined ? undefined : cached.brightness) ?? state.brightness,
                 };
             }
             return { ...cached, ...state };
@@ -1918,7 +1958,7 @@ class LevitonDecoraSmartPlatform {
             const raw = await this.withTokenRetry(token => this.client.getDeviceStatus(device.id, token), String(device.id));
             this.noteDeviceRequestSucceeded();
             const state = this.stateFromRead(device, raw);
-            this.noteStateReport(device.id, state, requestedAt);
+            this.noteStateReport(device.id, state, this.reportTimeOf(device.id, requestedAt));
             return { ...cached, ...state };
         }
         catch (err) {
@@ -1967,6 +2007,7 @@ class LevitonDecoraSmartPlatform {
      * level sent without power turns the light on.
      */
     forgetStateReport(deviceId, state) {
+        this.lastReadAt.delete(deviceId);
         const reports = this.stateReports.get(deviceId);
         delete reports?.power;
         if (state.brightness !== undefined) {
@@ -1979,8 +2020,21 @@ class LevitonDecoraSmartPlatform {
      * for. It says nothing about any other device, or about the time before it.
      */
     isCoveredByPush(deviceId, reportedAt) {
-        return this.pushReadyAt !== null && reportedAt >= this.pushReadyAt
-            && this.subscribedDevices.some(device => String(device.id) === deviceId);
+        return this.pushReadyAt !== null && reportedAt >= this.pushReadyAt && this.isSubscribed(deviceId);
+    }
+    isSubscribed(deviceId) {
+        return this.subscribedDevices.some(device => String(device.id) === deviceId);
+    }
+    /**
+     * The time a status read counts from: when it was sent. Just after a reconnect
+     * it can still describe the time before that, so the WebSocket does not cover
+     * it yet. A device that the WebSocket never covers has no use for that.
+     */
+    reportTimeOf(deviceId, requestedAt) {
+        if (this.pushReadyAt === null || requestedAt >= this.rereadDueAt || !this.isSubscribed(String(deviceId))) {
+            return requestedAt;
+        }
+        return Math.min(requestedAt, this.pushReadyAt - 1);
     }
     /**
      * True while HomeKit's value for one part of a device's state can be shown as
@@ -2254,8 +2308,8 @@ class LevitonDecoraSmartPlatform {
         const key = String(device.id);
         const generation = (this.writeGeneration.get(key) ?? 0) + 1;
         this.writeGeneration.set(key, generation);
-        const running = { replaced: [] };
         const previous = this.runningWrites.get(key);
+        const running = { replaced: [], isSent: previous?.isSent };
         if (previous) {
             previous.replacedBy = running;
         }
@@ -2319,21 +2373,34 @@ class LevitonDecoraSmartPlatform {
         const mayEchoEarlierWrite = lastWriteAt !== undefined && startTime - lastWriteAt < EARLIER_WRITE_ECHO_MS;
         this.lastWriteActivity.set(key, startTime);
         let sentAt;
+        let lastSentAt = 0;
         let confirmedByReport = false;
         const echoed = {};
         // What the switch reported from its own first change after the request was
         // last sent, such as a paddle press. It is newer than the write.
         let changedAtSwitch;
+        // What its own changes since the first request asked for. Only they stop a
+        // retry: any other report can be the echo of an older HomeKit change.
+        let madeAtSwitch;
+        // A level sent without power turns the light on.
+        const writtenPower = state.power ?? (state.brightness !== undefined && state.brightness > 0 ? POWER_ON : undefined);
+        const isUndoneAtSwitch = () => {
+            const { power, brightness } = madeAtSwitch ?? {};
+            return (power !== undefined && writtenPower !== undefined && power !== writtenPower)
+                || (brightness !== undefined && state.brightness !== undefined && brightness !== state.brightness);
+        };
         const confirmed = new Promise(resolve => {
-            running.onReport = (report, reportedAt) => {
+            running.onReport = (report, reportedAt, changedAt) => {
                 if (sentAt === undefined || reportedAt < sentAt) {
                     return;
                 }
-                if (changedAtSwitch || isSwitchOwnChange(report)) {
-                    changedAtSwitch = {
-                        power: report.power ?? changedAtSwitch?.power,
-                        brightness: report.brightness ?? changedAtSwitch?.brightness,
-                    };
+                // A press can be reported after a request that was sent later.
+                const isOwnChange = isSwitchOwnChange(report);
+                if (isOwnChange && changedAt >= sentAt) {
+                    madeAtSwitch = withReport(madeAtSwitch, report);
+                }
+                if (changedAtSwitch || (isOwnChange && changedAt >= lastSentAt)) {
+                    changedAtSwitch = withReport(changedAtSwitch, report);
                 }
                 if (mayEchoEarlierWrite) {
                     return;
@@ -2356,14 +2423,20 @@ class LevitonDecoraSmartPlatform {
         let attempts = 0;
         try {
             await this.withinWriteBudget(signal => this.waitForFirstSignIn(signal).then(() => this.withTokenRetry(async (token) => {
+                // Sent again, it would undo what somebody just did at the switch.
+                if (isUndoneAtSwitch()) {
+                    throw new Error('the switch was changed before it could be sent again');
+                }
                 sentAt ??= Date.now();
                 await this.client.setDeviceState(device.id, token, state, {
                     signal,
-                    canRetry: isCurrent,
+                    canRetry: () => isCurrent() && !isUndoneAtSwitch(),
                     attemptTimeoutMs: WRITE_ATTEMPT_TIMEOUT_MS,
                     maxAttempts: WRITE_MAX_ATTEMPTS,
                     onAttempt: () => {
                         attempts++;
+                        lastSentAt = Date.now();
+                        running.isSent = true;
                         changedAtSwitch = undefined;
                     },
                 });
@@ -2378,9 +2451,7 @@ class LevitonDecoraSmartPlatform {
                 this.noteDeviceRequestSucceeded();
             }
             // Leviton confirmed it, so a status read that disagrees soon after is stale.
-            // A level sent without power turns the light on. A later change at the
-            // switch wins over both.
-            const writtenPower = state.power ?? (state.brightness !== undefined && state.brightness > 0 ? POWER_ON : undefined);
+            // A later change at the switch wins over both.
             this.recordTrustedState(String(device.id), {
                 power: changedAtSwitch?.power ?? writtenPower,
                 brightness: changedAtSwitch?.brightness ?? state.brightness,
@@ -2429,11 +2500,18 @@ class LevitonDecoraSmartPlatform {
                 deviceId: device.id,
                 operation,
             });
-            this.forgetStateReport(key, state);
+            if (changedAtSwitch && isUndoneAtSwitch()) {
+                // The switch has said since what it does.
+                this.failedWriteTargets.delete(key);
+            }
+            else if (running.isSent) {
+                // Leviton may have applied it anyway, or the write it replaced; the
+                // re-read accepts a status that matches it, even against a trusted
+                // earlier state.
+                this.forgetStateReport(key, { ...replaced, ...state });
+                this.failedWriteTargets.set(key, state);
+            }
             answer(new Error(message));
-            // Leviton may have applied it anyway; the re-read accepts a status that
-            // matches it, even against a trusted earlier state.
-            this.failedWriteTargets.set(key, state);
             this.scheduleWriteFailureRecheck(device);
         }
         finally {
@@ -2954,25 +3032,72 @@ class LevitonDecoraSmartPlatform {
         const interval = this.disconnectedPollSeconds() * 1000;
         this.pollingInterval = setInterval(() => {
             const isRecent = Date.now() - this.lastPollCycleStartedAt < this.connectedPollSeconds() * 1000 - 1000;
-            if (this.wsPushConnected && isRecent && !this.hasUncoveredState()) {
+            if (this.wsPushConnected && isRecent && !this.isEarlyPollDue()) {
                 return;
             }
             void this.runPollCycle('interval');
         }, interval);
     }
     /**
-     * True when a device needs a poll although the WebSocket is connected: it is
-     * not subscribed to the device, or the device was not read since it became
-     * ready, for example because the first poll after a reconnect failed. Such a
-     * device is polled as if the WebSocket were down, before its state gets too old.
+     * True when a device needs a poll before the long interval is over, although
+     * the WebSocket is connected:
+     * - It was not read since the WebSocket became ready, or not once more after a
+     *   reconnect (see {@link RECONNECT_REREAD_MS}), for example because that poll
+     *   failed. Or it just went missing from its residence's list, which can be a
+     *   wrong answer. The next poll can end that, so it comes at the short interval.
+     * - The WebSocket is not subscribed to it, or Leviton refuses its list or does
+     *   not know it. That can last until the next startup, so it is only read often
+     *   enough for its state to stay known.
      */
-    hasUncoveredState() {
+    isEarlyPollDue() {
+        const isLongestIntervalOver = this.isReadDue(this.lastPollCycleStartedAt, this.uncoveredReadIntervalMs());
         return this.pollTargets().some(device => {
             const key = String(device.id);
-            const reports = this.stateReports.get(key);
-            return !this.unlistedSince.has(key)
-                && (reports?.power === undefined || Object.values(reports).some(reportedAt => !this.isCoveredByPush(key, reportedAt)));
+            const unlistedSince = this.unlistedSince.get(key);
+            if (unlistedSince !== undefined) {
+                return Date.now() - unlistedSince < this.stateWindowMs();
+            }
+            const residenceId = this.deviceResidence.get(key);
+            if (residenceId === undefined) {
+                // While a list fails, a poll does not read it on its own.
+                return this.isSingleReadDue(key) && (!this.hasFailedList() || isLongestIntervalOver);
+            }
+            const readAt = this.lastReadAt.get(key) ?? 0;
+            if (this.isCoveredByPush(key, readAt) && (readAt >= this.rereadDueAt || Date.now() < this.rereadDueAt)) {
+                return false;
+            }
+            return isLongestIntervalOver || (this.isSubscribed(key) && !this.refusedLists.has(residenceId));
         });
+    }
+    /**
+     * True while a list fails that can have a device that is in no other list. One
+     * that Leviton refuses does not count when a residence is only shared: that one
+     * has no list, and its devices would never be read.
+     */
+    hasFailedList() {
+        return this.pollResidenceIds.some(id => this.residenceListFailures.has(id) && !(this.hasSharedResidence && this.refusedLists.has(id)));
+    }
+    /**
+     * True when a device that is in no list has to be read on its own in this poll.
+     * One that Leviton keeps refusing waits twice as long each time.
+     */
+    isSingleReadDue(deviceId) {
+        const interval = this.uncoveredReadIntervalMs();
+        const refusals = this.refusedResources.has(deviceId) ? this.refusedSingleReads.get(deviceId) ?? 0 : 0;
+        const backoff = Math.min(interval * Math.pow(2, Math.max(0, refusals - 1)), MAX_REFUSED_READ_INTERVAL_MS);
+        return this.isReadDue(this.lastSingleReadAt.get(deviceId) ?? 0, Math.max(interval, backoff));
+    }
+    /** True when a read has to come with this poll, because the next poll is later than `interval` after the last read. */
+    isReadDue(lastAskedAt, interval) {
+        return Date.now() - lastAskedAt + this.disconnectedPollSeconds() * 1000 > interval;
+    }
+    /**
+     * The longest time between two reads of a device that the WebSocket does not
+     * cover. One read can fail, and the one after it still comes before the state
+     * is too old.
+     */
+    uncoveredReadIntervalMs() {
+        return Math.min(this.connectedPollSeconds(), (this.stateWindowMs() / 1000 - POLL_ANSWER_MARGIN_SEC) / 2) * 1000;
     }
     /** Poll interval while the WebSocket is down, in seconds. */
     disconnectedPollSeconds() {
@@ -3035,6 +3160,7 @@ class LevitonDecoraSmartPlatform {
      */
     applyStatusRead(device, raw, requestedAt) {
         const { state, invalid } = (0, validators_1.readDeviceState)(raw);
+        const reportedAt = this.reportTimeOf(device.id, requestedAt);
         if (invalid.length > 0) {
             this.log.debug(`Ignored a power or level that is not valid in the status read for ${device.name}: ${invalid.join(', ')}`);
         }
@@ -3051,7 +3177,8 @@ class LevitonDecoraSmartPlatform {
                 && (failedTarget.brightness === undefined || state.brightness === failedTarget.brightness);
             if (matches) {
                 this.recordTrustedState(String(device.id), state);
-                this.applyDeviceUpdate({ id: device.id, power: state.power, brightness: state.brightness, occupancy: state.occupancy, motion: state.motion }, { source: 'pluginPoll' }, requestedAt);
+                this.lastReadAt.set(String(device.id), requestedAt);
+                this.applyDeviceUpdate({ id: device.id, power: state.power, brightness: state.brightness, occupancy: state.occupancy, motion: state.motion }, { source: 'pluginPoll' }, reportedAt);
                 return;
             }
         }
@@ -3063,6 +3190,7 @@ class LevitonDecoraSmartPlatform {
             }
             return;
         }
+        this.lastReadAt.set(String(device.id), requestedAt);
         // Include motion/occupancy so motion sensors stay current via polling when
         // the WebSocket push channel is unavailable.
         this.applyDeviceUpdate({
@@ -3071,12 +3199,12 @@ class LevitonDecoraSmartPlatform {
             brightness: state.brightness,
             occupancy: state.occupancy,
             motion: state.motion,
-        }, { source: 'pluginPoll' }, requestedAt);
+        }, { source: 'pluginPoll' }, reportedAt);
     }
     /**
      * True when a status read should not override the latest WebSocket update for
-     * the device: the update arrived after the read was sent, or it arrived within
-     * {@link PUSH_TRUST_WINDOW_MS} before the read and the read disagrees with it.
+     * the device: the update arrived after the read was sent, or the read disagrees
+     * with a value that arrived within {@link PUSH_TRUST_WINDOW_MS} before it.
      */
     isStaleStatus(deviceId, requestedAt, status) {
         const push = this.lastPushes.get(String(deviceId));
@@ -3086,11 +3214,9 @@ class LevitonDecoraSmartPlatform {
         if (push.at >= requestedAt) {
             return 'overtaken';
         }
-        if (requestedAt - push.at > PUSH_TRUST_WINDOW_MS) {
-            return 'fresh';
-        }
-        const powerDiffers = push.power !== undefined && status.power !== undefined && status.power !== push.power;
-        const levelDiffers = push.brightness !== undefined && status.brightness !== undefined && status.brightness !== push.brightness;
+        const { power, brightness } = this.trustedStateAt(deviceId, requestedAt);
+        const powerDiffers = power !== undefined && status.power !== undefined && status.power !== power.value;
+        const levelDiffers = brightness !== undefined && status.brightness !== undefined && status.brightness !== brightness.value;
         return powerDiffers || levelDiffers ? 'disagrees' : 'fresh';
     }
     /**
@@ -3101,11 +3227,12 @@ class LevitonDecoraSmartPlatform {
      */
     scheduleTrustExpiryRead(device) {
         const key = String(device.id);
-        const trusted = this.lastPushes.get(key);
-        if (this.isShuttingDown || !trusted || this.trustExpiryReads.has(key)) {
+        if (this.isShuttingDown || this.trustExpiryReads.has(key)) {
             return;
         }
-        const delay = Math.max(0, trusted.at + PUSH_TRUST_WINDOW_MS + 1000 - Date.now());
+        const { power, brightness } = this.trustedStateAt(key, Date.now());
+        const trustedAt = Math.max(power?.at ?? 0, brightness?.at ?? 0);
+        const delay = Math.max(0, trustedAt + PUSH_TRUST_WINDOW_MS + 1000 - Date.now());
         const timer = setTimeout(() => {
             this.trustExpiryReads.delete(key);
             this.fetchAndApplyDeviceStatus(device).catch(err => {
@@ -3156,20 +3283,18 @@ class LevitonDecoraSmartPlatform {
         const targetsById = new Map(pollTargets.map(device => [String(device.id), device]));
         const listed = new Map();
         const listedResidences = new Set();
-        const failedResidences = new Set();
         for (const residenceId of this.pollResidenceIds) {
             const requestedAt = Date.now();
+            const resource = `residence:${residenceId}`;
             let records;
             try {
-                records = await this.withTokenRetry(token => this.client.getDevices(residenceId, token), `residence:${residenceId}`);
+                records = await this.withTokenRetry(token => this.client.getDevices(residenceId, token), resource);
             }
             catch (err) {
-                failedResidences.add(residenceId);
-                this.noteResidenceListFailed(residenceId, (0, sanitizers_1.sanitizeError)(err));
+                this.noteResidenceListFailed(residenceId, (0, sanitizers_1.sanitizeError)(err), !this.isWorthRetrying(err, resource));
                 continue;
             }
             if (!Array.isArray(records)) {
-                failedResidences.add(residenceId);
                 this.noteResidenceListFailed(residenceId, 'the answer was not a list');
                 continue;
             }
@@ -3210,19 +3335,21 @@ class LevitonDecoraSmartPlatform {
                     this.unlistedSince.set(id, Date.now());
                 }
             }
-            else if (failedResidences.size > 0) {
+            else if (this.hasFailedList()) {
                 // Its list failed, or it may be in a list that failed: keep what Home
                 // shows, rather than reading devices one by one during an outage.
                 pollFailed++;
             }
-            else {
+            else if (this.isSingleReadDue(id)) {
                 // In no list at all (kept from the cache): read it on its own.
+                this.lastSingleReadAt.set(id, Date.now());
                 singleReads.push(device);
             }
         }
         const pollSingleDevice = async (device) => {
             try {
                 await this.fetchAndApplyDeviceStatus(device);
+                this.refusedSingleReads.delete(String(device.id));
                 anyPollSucceeded = true;
                 pollOk++;
             }
@@ -3230,10 +3357,13 @@ class LevitonDecoraSmartPlatform {
                 // On API failure, preserve current HomeKit state - don't update with fallback values
                 pollFailed++;
                 this.log.debug(`Polling skipped for ${device.name}: ${(0, sanitizers_1.sanitizeError)(err)}`);
+                const id = String(device.id);
+                if (err instanceof errors_1.AuthenticationError && this.refusedResources.has(id)) {
+                    this.refusedSingleReads.set(id, (this.refusedSingleReads.get(id) ?? 0) + 1);
+                }
                 // A device that was not in the device list and that Leviton does not
                 // know (404) is not polled again until the next startup. A 401 or 403
                 // is not enough: it also comes from a failed or throttled sign-in.
-                const id = String(device.id);
                 const unknownToLeviton = err instanceof errors_1.ApiResponseError && err.httpStatus === 404;
                 if (unknownToLeviton && this.unconfirmedDeviceIds.has(id)) {
                     this.unconfirmedDeviceIds.delete(id);
@@ -3263,9 +3393,15 @@ class LevitonDecoraSmartPlatform {
      * A residence's device list could not be read in a poll. Its devices keep
      * what Home shows; after a few polls in a row the log says so once.
      */
-    noteResidenceListFailed(residenceId, reason) {
+    noteResidenceListFailed(residenceId, reason, isRefused = false) {
         const failures = (this.residenceListFailures.get(residenceId) ?? 0) + 1;
         this.residenceListFailures.set(residenceId, failures);
+        if (isRefused) {
+            this.refusedLists.add(residenceId);
+        }
+        else {
+            this.refusedLists.delete(residenceId);
+        }
         const message = `Could not read the device list for residence ${this.logNumber('residence', residenceId)}`;
         this.log.debug(`${message}: ${reason}`);
         if (failures === RESIDENCE_LIST_WARN_AFTER) {
@@ -3276,6 +3412,7 @@ class LevitonDecoraSmartPlatform {
     noteResidenceListRead(residenceId) {
         const failures = this.residenceListFailures.get(residenceId) ?? 0;
         this.residenceListFailures.delete(residenceId);
+        this.refusedLists.delete(residenceId);
         if (failures >= RESIDENCE_LIST_WARN_AFTER) {
             this.log.info(`The device list for residence ${this.logNumber('residence', residenceId)} can be read again`);
         }
@@ -3421,6 +3558,10 @@ class LevitonDecoraSmartPlatform {
             clearTimeout(timer);
         }
         this.trustExpiryReads.clear();
+        if (this.reconnectRereadTimer) {
+            clearTimeout(this.reconnectRereadTimer);
+            this.reconnectRereadTimer = null;
+        }
         if (this.webSocket) {
             this.webSocket.close();
             this.webSocket = null;
@@ -3476,11 +3617,25 @@ class LevitonDecoraSmartPlatform {
             // instead of waiting up to a full poll interval.
             if (!this.isShuttingDown) {
                 this.log.debug('WebSocket reconnected: resyncing device state');
+                this.scheduleReconnectReread();
                 void this.runPollCycle('reconnect');
             }
         }
         this.wsPushConnected = connected;
         this.recomputeCloudConnectivity();
+    }
+    /** Polls once more after a reconnect (see {@link RECONNECT_REREAD_MS}). A newer reconnect starts the wait again. */
+    scheduleReconnectReread() {
+        if (this.reconnectRereadTimer) {
+            clearTimeout(this.reconnectRereadTimer);
+        }
+        this.rereadDueAt = Date.now() + RECONNECT_REREAD_MS;
+        this.reconnectRereadTimer = setTimeout(() => {
+            this.reconnectRereadTimer = null;
+            // A timer can run a moment before the clock says so; this poll counts.
+            this.rereadDueAt = Math.min(this.rereadDueAt, Date.now());
+            void this.runPollCycle('reconnect');
+        }, RECONNECT_REREAD_MS);
     }
     /**
      * The WebSocket dropped, or is about to be replaced (a new token, other

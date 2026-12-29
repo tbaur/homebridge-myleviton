@@ -667,6 +667,8 @@ describe('platform against the fake Leviton server', () => {
       // The sign-in in between reconnects the WebSocket; resync once that is done.
       await waitFor(() => readies() >= readiesBefore + 2 && fake.subscriptions.size === 1, 'the WebSocket to reconnect')
       const readsWhenReconnected = readsOf(1002)
+      // The next read of Zone Two comes with the first poll after 90 seconds.
+      ;(latestPlatform as unknown as { lastSingleReadAt: Map<string, number> }).lastSingleReadAt.clear()
       await resync()
 
       await waitFor(() => readsOf(1002) > readsWhenReconnected, 'Zone Two to be read again')

@@ -4,7 +4,7 @@
 [![npm version](https://img.shields.io/npm/v/homebridge-myleviton?style=flat-square)](https://www.npmjs.com/package/homebridge-myleviton)
 [![npm downloads](https://img.shields.io/npm/dt/homebridge-myleviton?style=flat-square)](https://www.npmjs.com/package/homebridge-myleviton)
 [![Node.js](https://img.shields.io/badge/node-22%20%7C%7C%2024%20%7C%7C%2026-green)](https://nodejs.org)
-[![verified-by-homebridge](https://img.shields.io/badge/homebridge-verified-blueviolet?color=%23491F59&style=flat)](https://github.com/homebridge/homebridge/wiki/Verified-Plugins)
+[![certified-by-homebridge](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/homebridge/plugins/latest/assets/badges/homebridge-myleviton.json&style=flat)](https://github.com/homebridge/plugins/wiki/Certified-by-Homebridge)
 [![Homebridge](https://img.shields.io/badge/homebridge-2.x-purple)](https://homebridge.io)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
@@ -21,7 +21,7 @@ Control your **My Leviton Decora Smart** WiFi devices through Apple HomeKit usin
 
 ### Reliability
 - **Real-Time Updates** — Instant state sync via WebSocket
-- **Automatic State Sync** — Re-reads every device's state as a safety net, in one request per home: every 30 seconds while the live connection is down or leaves a device out, every 2 minutes otherwise (also refreshes motion/occupancy)
+- **Automatic State Sync** — Re-reads every device's state as a safety net, in one request per home: every 30 seconds while the live connection is down, every 2 minutes while it is up, and every 90 seconds when it leaves a device out (also refreshes motion/occupancy)
 - **Automatic Retry** — Transient network and 5xx errors are retried with exponential backoff
 - **Self-Healing Startup** — Retries device discovery after a transient outage at boot, also when only part of your account loaded, instead of waiting for a restart
 - **Rate Limiting** — Prevents API throttling (300 requests/minute)

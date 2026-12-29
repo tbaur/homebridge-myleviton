@@ -47,6 +47,10 @@ export declare class LevitonDecoraSmartPlatform {
     private deviceResidence;
     /** Polls in a row in which each residence's device list could not be read. */
     private readonly residenceListFailures;
+    /** Those of them that Leviton refuses, or does not know (404). */
+    private readonly refusedLists;
+    /** True when a residence is only shared with the user, so its devices are in no list. */
+    private hasSharedResidence;
     /**
      * Each listed device's record from the discovery in progress, with the time
      * its list was requested. Setup uses it instead of reading each device.
@@ -87,7 +91,13 @@ export declare class LevitonDecoraSmartPlatform {
     private readonly trustExpiryReads;
     private writeRecheckTimers;
     private lastPushes;
+    private lastSwitchDeliveryMs;
     private lastPollCycleStartedAt;
+    private readonly lastReadAt;
+    private readonly lastSingleReadAt;
+    private readonly refusedSingleReads;
+    private reconnectRereadTimer;
+    private rereadDueAt;
     private readonly unconfirmedDeviceIds;
     private readonly unpolledDeviceIds;
     private lastCloudCommands;
@@ -164,9 +174,12 @@ export declare class LevitonDecoraSmartPlatform {
     /**
      * Records the latest known state of a device (from a WebSocket update or a
      * confirmed HomeKit write). For {@link PUSH_TRUST_WINDOW_MS} afterwards, a
-     * status read that disagrees with it is treated as stale.
+     * status read that disagrees with it is treated as stale. A value keeps its own
+     * time: an update without it, such as motion, does not make it newer.
      */
     private recordTrustedState;
+    /** The power and level of a device that were still trusted at `time`. */
+    private trustedStateAt;
     /**
      * Handles WebSocket update messages
      */
@@ -386,6 +399,13 @@ export declare class LevitonDecoraSmartPlatform {
      * for. It says nothing about any other device, or about the time before it.
      */
     private isCoveredByPush;
+    private isSubscribed;
+    /**
+     * The time a status read counts from: when it was sent. Just after a reconnect
+     * it can still describe the time before that, so the WebSocket does not cover
+     * it yet. A device that the WebSocket never covers has no use for that.
+     */
+    private reportTimeOf;
     /**
      * True while HomeKit's value for one part of a device's state can be shown as
      * current. Leviton must have reported it in this run. After that it stays
@@ -561,12 +581,36 @@ export declare class LevitonDecoraSmartPlatform {
      */
     private startPolling;
     /**
-     * True when a device needs a poll although the WebSocket is connected: it is
-     * not subscribed to the device, or the device was not read since it became
-     * ready, for example because the first poll after a reconnect failed. Such a
-     * device is polled as if the WebSocket were down, before its state gets too old.
+     * True when a device needs a poll before the long interval is over, although
+     * the WebSocket is connected:
+     * - It was not read since the WebSocket became ready, or not once more after a
+     *   reconnect (see {@link RECONNECT_REREAD_MS}), for example because that poll
+     *   failed. Or it just went missing from its residence's list, which can be a
+     *   wrong answer. The next poll can end that, so it comes at the short interval.
+     * - The WebSocket is not subscribed to it, or Leviton refuses its list or does
+     *   not know it. That can last until the next startup, so it is only read often
+     *   enough for its state to stay known.
      */
-    private hasUncoveredState;
+    private isEarlyPollDue;
+    /**
+     * True while a list fails that can have a device that is in no other list. One
+     * that Leviton refuses does not count when a residence is only shared: that one
+     * has no list, and its devices would never be read.
+     */
+    private hasFailedList;
+    /**
+     * True when a device that is in no list has to be read on its own in this poll.
+     * One that Leviton keeps refusing waits twice as long each time.
+     */
+    private isSingleReadDue;
+    /** True when a read has to come with this poll, because the next poll is later than `interval` after the last read. */
+    private isReadDue;
+    /**
+     * The longest time between two reads of a device that the WebSocket does not
+     * cover. One read can fail, and the one after it still comes before the state
+     * is too old.
+     */
+    private uncoveredReadIntervalMs;
     /** Poll interval while the WebSocket is down, in seconds. */
     private disconnectedPollSeconds;
     /** Poll interval while the WebSocket is connected, in seconds. Never shorter than the disconnected interval. */
@@ -589,8 +633,8 @@ export declare class LevitonDecoraSmartPlatform {
     private applyStatusRead;
     /**
      * True when a status read should not override the latest WebSocket update for
-     * the device: the update arrived after the read was sent, or it arrived within
-     * {@link PUSH_TRUST_WINDOW_MS} before the read and the read disagrees with it.
+     * the device: the update arrived after the read was sent, or the read disagrees
+     * with a value that arrived within {@link PUSH_TRUST_WINDOW_MS} before it.
      */
     private isStaleStatus;
     /**
@@ -678,6 +722,8 @@ export declare class LevitonDecoraSmartPlatform {
      * and counts reconnections (a recovery after a prior disconnect) for diagnostics.
      */
     private handleWsConnectionChange;
+    /** Polls once more after a reconnect (see {@link RECONNECT_REREAD_MS}). A newer reconnect starts the wait again. */
+    private scheduleReconnectReread;
     /**
      * The WebSocket dropped, or is about to be replaced (a new token, other
      * devices). What it covered was right until the last thing it received, so
