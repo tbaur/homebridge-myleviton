@@ -118,20 +118,11 @@ Your devices will appear in the Home app automatically.
 
 ## Security
 
-Leviton's API has no OAuth and no tokens with limited access, so this plugin needs your **actual My Leviton account password**. Homebridge stores plugin settings in plain text, so a password you enter in the settings page sits unencrypted in `config.json` on your Homebridge machine. That's a limitation of Homebridge. The plugin can't solve it with encryption, because it needs the real password to sign in.
+This plugin needs your My Leviton password, because Leviton's API has no other way to sign in. If you type it into the settings page, Homebridge stores it in plain text in `config.json`, and anyone who can read that file can read your password.
 
-What you can do:
+To keep it out of that file, set the `MYLEVITON_PASSWORD` environment variable and leave the password field empty. You can also use a separate Leviton account just for Homebridge.
 
-- **Secure the Homebridge machine.** Anyone who can read its files can read a password in `config.json`. Where you can, use disk encryption and limit who has an account on it.
-- **Prefer `MYLEVITON_PASSWORD`.** Set that environment variable and leave the password field empty. The plugin keeps it in memory and doesn't copy it into the Homebridge config, so saving the settings later can't write it into `config.json`.
-- **Consider a separate Leviton account** for HomeKit, so that Homebridge doesn't hold the password of your main account.
-- **Remove private data before you share.** Before you post a log or share a backup, take out passwords, tokens, and anything else that's private. In a backup, check both `config.json` and `~/.homebridge/accessories/cachedAccessories`.
-
-The plugin always uses TLS (`https`/`wss`) when it talks to Leviton. It removes passwords, tokens, and emails from its logs, leaves out the ids of your account and residences, and doesn't save the auth token to disk.
-
-In the Homebridge accessory cache, the plugin only keeps each device's id, name, serial number, model, manufacturer, and firmware version. Leviton's device record also holds your home's location, each switch's network addresses, and its Matter setup codes. The plugin doesn't save any of those.
-
-If an older version saved some of them, the plugin removes them from the cache file at the next startup. Homebridge's backup copy of that file (`accessories/.cachedAccessories.bak`) still has them until the startup after that, and any backup you made earlier keeps them.
+[SECURITY.md](SECURITY.md) has the details, including what the plugin saves and what to take out before you share a log or a backup.
 
 ## Requirements
 
