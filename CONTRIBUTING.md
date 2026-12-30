@@ -1,6 +1,6 @@
 # Contributing to homebridge-myleviton
 
-Thank you for your interest in contributing! This guide will help you get started.
+Thanks for helping out. This guide shows you how to get started.
 
 ## Getting Started
 
@@ -10,7 +10,7 @@ Thank you for your interest in contributing! This guide will help you get starte
    git clone https://github.com/YOUR_USERNAME/homebridge-myleviton.git
    cd homebridge-myleviton
    ```
-3. Install dependencies:
+3. Install the dependencies:
    ```bash
    npm install
    ```
@@ -29,26 +29,26 @@ npm run typecheck     # Strict type check of src and tests
 ### Code Style
 
 - Use `const`/`let`, never `var`
-- Use async/await over raw Promises
+- Use async/await instead of raw Promises
 - Add JSDoc comments for public functions
-- Follow existing code patterns
+- Follow the style of the code around your change
 
 ### Making Changes
 
-1. Create a feature branch:
+1. Create a branch for your change:
    ```bash
    git checkout -b feature/your-feature-name
    ```
 2. Make your changes
-3. Add/update tests
-4. Ensure all tests pass: `npm test`
-5. Ensure linting and type checks pass: `npm run lint` and `npm run typecheck`
-6. If anything under `src/` changed, run `npm run build` and commit the rebuilt `dist/`. The plugin runs from `dist/`, and CI fails when `dist/` does not match `src/`.
-7. Commit with a descriptive message
+3. Add or update tests
+4. Make sure all tests pass: `npm test`
+5. Make sure the lint and type checks pass: `npm run lint` and `npm run typecheck`
+6. If you changed anything under `src/`, run `npm run build` and commit the rebuilt `dist/`. The plugin runs from `dist/`, and CI fails when `dist/` doesn't match `src/`.
+7. Commit with a message that says what you changed
 
 ### Commit Messages
 
-Follow conventional commits:
+Use conventional commits:
 - `feat:` - New feature
 - `fix:` - Bug fix
 - `docs:` - Documentation only
@@ -59,45 +59,45 @@ Example: `feat: add support for new dimmer model XYZ`
 
 ## Pull Request Process
 
-1. Update documentation if needed
-2. Leave CHANGELOG.md alone: release-please writes it from the PR title (see RELEASING.md)
-3. Ensure CI passes (tests, linting, type checks)
-4. Request review from maintainers
+1. Update the docs if your change needs it
+2. Leave CHANGELOG.md alone, because release-please writes it from the PR title (see RELEASING.md)
+3. Make sure CI passes (tests, lint, type checks)
+4. Ask the maintainers for a review
 
 ### PR Checklist
 
-- [ ] Tests added/updated
+- [ ] I added or updated tests
 - [ ] Linting passes
-- [ ] Documentation updated
-- [ ] `dist/` rebuilt and committed (if `src/` changed)
-- [ ] Descriptive PR title
+- [ ] I updated the docs
+- [ ] I rebuilt and committed `dist/` (if `src/` changed)
+- [ ] The PR title says what changed
 
 ## Adding Device Support
 
-See [DEVELOPMENT.md](DEVELOPMENT.md#adding-new-device-support) for details on adding support for new My Leviton devices.
+[DEVELOPMENT.md](DEVELOPMENT.md#adding-new-device-support) explains how to add support for a new My Leviton device.
 
 ## Reporting Bugs
 
-Use the GitHub issue template. Include:
+Please use the GitHub issue template, and include:
 - Homebridge version
 - Plugin version
 - Node.js version
 - Steps to reproduce
-- Expected vs actual behavior
-- Relevant logs (with sensitive data redacted)
+- What you expected, and what happened instead
+- The log lines around the problem, with passwords, tokens, and anything else that's private taken out
 
 ## Feature Requests
 
 Open an issue with:
-- Clear description of the feature
-- Use case / why it's needed
-- Any implementation ideas
+- A clear description of the feature
+- What you'd use it for, and why you need it
+- Any ideas you have for how to build it
 
 ## Questions?
 
-Open a discussion on GitHub or check existing issues.
+Start a discussion on GitHub, or look through the existing issues.
 
 ---
 
-Thank you for contributing! 🎉
+Thanks for contributing.
 

@@ -1,22 +1,22 @@
 # Contributors
 
-This file lists all contributors to the homebridge-myleviton project.
+This file lists everyone who has contributed to homebridge-myleviton.
 
 ## Maintainer
 
-- **tbaur** - [@tbaur](https://github.com/tbaur) - Initial implementation and maintainer
+- **tbaur** - [@tbaur](https://github.com/tbaur) - Wrote the first version, and maintains the plugin
 
 ---
 
 ## How to Contribute
 
-We welcome contributions! Please see [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines on how to contribute to this project.
+Contributions are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to make one.
 
 ## Recognition
 
-All contributors are recognized here and in the project's release notes.
+Everyone who contributes is named here and in the project's release notes.
 
 ## Special Thanks
 
-- **tabrindle** - [@tabrindle](https://github.com/tabrindle) - Original Homebridge Leviton plugin that inspired this project
+- **tabrindle** - [@tabrindle](https://github.com/tabrindle) - Wrote the original Homebridge Leviton plugin, which inspired this project
 

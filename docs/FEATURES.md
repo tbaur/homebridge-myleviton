@@ -4,29 +4,29 @@
 
 ## Core Features
 
-- ✅ Automatic device discovery from My Leviton cloud
-- ✅ Real-time WebSocket updates for instant state sync
-- ✅ Polling safety net (30s default, configurable), one request per residence for all its devices — also refreshes motion/occupancy
-- ✅ Startup takes each device's state from the device list, with no request per device
-- ✅ Automatic retry of transient network/5xx errors with exponential backoff
-- ✅ Self-healing startup that retries discovery after a transient boot-time outage, also when only part of the account loaded
-- ✅ Rate limiting for write operations (300/min)
-- ✅ Response caching (2s TTL)
-- ✅ Request deduplication
-- ✅ API request timeouts (10s)
-- ✅ HomeKit writes bounded at 8s (under HomeKit's 9s limit), with a device re-read after a failed write
-- ✅ Immediate state resync after a WebSocket reconnect
-- ✅ Circuit breaker that logs when Leviton requests start failing and recover, without stopping requests
-- ✅ Per-account isolation of circuit breaker, rate limiter, and cache
-- ✅ Accessories come from Homebridge's own cache at startup, and show No Response until Leviton reports their state
-- ✅ No Response instead of an old state once Leviton has been out of reach for about 4 minutes
-- ✅ Optional cloud-connectivity status sensor (HomeKit contact sensor)
-- ✅ Optional homebridge-pagerduty signals (`cloud-offline` and `auth-failed`)
-- ✅ Optional diagnostics subsystem (health heartbeat, boot/shutdown snapshots, one warning when health becomes degraded — logs/JSON only)
-- ✅ Structured JSON logging (optional)
-- ✅ Token auto-refresh before expiry and on 401
-- ✅ Homebridge v2.0+ support
-- ✅ Node.js 22, 24 and 26 support
+- ✅ Finds the devices in your My Leviton account by itself
+- ✅ Shows changes right away, through a live WebSocket connection
+- ✅ As a safety net, polls the state of every device, motion and occupancy included, with one request per residence for all its devices (by default every 30s while the WebSocket is down, configurable)
+- ✅ Takes each device's state at startup from the device list, so it doesn't send a request for each device
+- ✅ Repeats a request that failed with a network or 5xx error, and waits longer each time
+- ✅ Tries discovery again if Leviton can't be reached at startup, or if only part of the account loaded
+- ✅ Sends at most 300 changes a minute
+- ✅ Keeps the answer to a single-device read for 2s
+- ✅ Sends one request when the same device is read twice at the same time
+- ✅ Waits at most 10s for an answer from the API (by default)
+- ✅ Finishes a change from HomeKit within 8s (HomeKit's limit is 9s), and reads the device again if the change failed
+- ✅ Reads every device again right after the WebSocket reconnects
+- ✅ Logs when requests to Leviton start failing and when they work again, and keeps sending them (circuit breaker)
+- ✅ Gives each account its own circuit breaker, rate limiter, and cache
+- ✅ Takes the accessories from Homebridge's own cache at startup, and shows No Response until Leviton reports their state
+- ✅ Shows No Response instead of an old state once Leviton has been out of reach for about 4 minutes
+- ✅ Optional: a HomeKit contact sensor that shows whether the Leviton cloud can be reached
+- ✅ Optional: signals for homebridge-pagerduty (`cloud-offline` and `auth-failed`)
+- ✅ Optional: diagnostics, with a regular health line, a summary at startup and shutdown, and one warning when health becomes degraded. They only go to the log, as text or JSON
+- ✅ Optional: the log as JSON
+- ✅ Gets a new token before the old one expires, and when Leviton answers 401 or 403
+- ✅ Works with Homebridge v2.0 and later
+- ✅ Works with Node.js 22, 24 and 26
 
 ## Supported Devices
 
@@ -37,7 +37,7 @@
 | **Outlets** | DW15P, DW15A, DW15R, D215P, D215O |
 | **Fans** | DW4SF, D24SF |
 | **Switches** | DW15S, D215S, D315S |
-| **Controllers** | DW4BC (skipped - no controllable state) |
+| **Controllers** | DW4BC (skipped, because there's no state to control) |
 
 ## Architecture
 
@@ -58,7 +58,7 @@ homebridge-myleviton/
 
 ## Quality
 
-- Comprehensive unit test suite (coverage includes `platform.ts`; see the `npm test` report)
-- ESLint with zero warnings
+- A full set of unit tests (the coverage includes `platform.ts`, see the `npm test` report)
+- No ESLint warnings
 - TypeScript strict mode
 - Full JSDoc documentation
