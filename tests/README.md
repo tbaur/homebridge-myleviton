@@ -190,7 +190,7 @@ describe('someFunction', () => {
 
 ### Mock Utilities
 
-You can use these helpers from `setup.js` in any test:
+`setup.js` defines these global helpers. They have no TypeScript types, so a `.test.ts` file has to declare a helper before it can use it:
 - `createMockDevice()` makes a mock device object
 - `createMockAccessory()` makes a mock Homebridge accessory
 - `createMockHomebridge()` makes a mock Homebridge instance

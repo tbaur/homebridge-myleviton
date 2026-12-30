@@ -29,13 +29,13 @@ What did you expect to happen?
 What happened instead?
 
 ## Logs
-Please read the log before you paste it, and take out anything private, such as emails and tokens. It has the names of your devices in it.
+Please read the log before you paste it, and take out passwords, tokens, emails, and anything else that's private. It has the names of your devices in it. Paste only this plugin's lines, because Homebridge prints your HomeKit setup code when it starts.
 
 <details>
 <summary>Click to expand logs</summary>
 
 ```
-Paste the log here (take out private data, such as emails and tokens)
+Paste the log here (take out passwords, tokens, emails, and other private data)
 ```
 
 </details>

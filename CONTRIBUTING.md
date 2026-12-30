@@ -84,7 +84,7 @@ Please use the GitHub issue template, and include:
 - Node.js version
 - Steps to reproduce
 - What you expected, and what happened instead
-- The log lines around the problem, with private data taken out
+- The log lines around the problem, with passwords, tokens, and anything else that's private taken out
 
 ## Feature Requests
 

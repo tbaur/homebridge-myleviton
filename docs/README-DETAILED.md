@@ -317,7 +317,7 @@ This plugin can page you through [homebridge-pagerduty](https://github.com/tbaur
 2. Restart Homebridge.
 3. In homebridge-pagerduty's settings, allow homebridge-myleviton to page, save, and restart Homebridge again. [Signals from other plugins](https://github.com/tbaur/homebridge-pagerduty/blob/main/docs/SIGNALS.md#let-a-plugin-page) explains each step, and what else you can set for each signal.
 
-Each of these then opens a PagerDuty alert when it starts, and resolves the alert when it's over:
+Each condition in this table then opens a PagerDuty alert when it starts, and resolves the alert when it's over:
 
 | Signal | Severity | Active when |
 | --- | --- | --- |
@@ -528,7 +528,7 @@ If you changed the password in the My Leviton app, update it in the plugin setti
 
 | Feature | Description |
 |---------|-------------|
-| **Automatic Retry** | After a network or 5xx error, the plugin repeats the request and waits longer each time. It doesn't do this for sign-in errors and 429 |
+| **Automatic Retry** | After a network or 5xx error, the plugin repeats the request and waits longer each time. It doesn't do this after a 401, 403, or 429 |
 | **Self-Healing Startup** | If Leviton can't be reached at startup, or only part of the account loaded, the plugin tries discovery again and waits longer each time |
 | **Rate Limiting** | The plugin sends at most 300 writes a minute, so that Leviton doesn't start refusing them |
 | **Response Caching** | The plugin keeps the answer to a single-device read for 2 seconds, so it sends fewer API calls |

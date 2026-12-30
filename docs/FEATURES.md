@@ -24,7 +24,7 @@
 - ✅ Optional: signals for homebridge-pagerduty (`cloud-offline` and `auth-failed`)
 - ✅ Optional: diagnostics, with a regular health line, a summary at startup and shutdown, and one warning when health becomes degraded. They only go to the log, as text or JSON
 - ✅ Optional: the log as JSON
-- ✅ Gets a new token before the old one expires, and when Leviton answers 401
+- ✅ Gets a new token before the old one expires, and when Leviton answers 401 or 403
 - ✅ Works with Homebridge v2.0 and later
 - ✅ Works with Node.js 22, 24 and 26
 

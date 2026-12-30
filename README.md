@@ -125,7 +125,7 @@ What you can do:
 - **Secure the Homebridge machine.** Anyone who can read its files can read a password in `config.json`. Where you can, use disk encryption and limit who has an account on it.
 - **Prefer `MYLEVITON_PASSWORD`.** Set that environment variable and leave the password field empty. The plugin keeps it in memory and doesn't copy it into the Homebridge config, so saving the settings later can't write it into `config.json`.
 - **Consider a separate Leviton account** for HomeKit, so that Homebridge doesn't hold the password of your main account.
-- **Remove private data before you share.** When you post a log or share a backup, take the private data out of both `config.json` and `~/.homebridge/accessories/cachedAccessories`.
+- **Remove private data before you share.** Before you post a log or share a backup, take out passwords, tokens, and anything else that's private. In a backup, check both `config.json` and `~/.homebridge/accessories/cachedAccessories`.
 
 The plugin always uses TLS (`https`/`wss`) when it talks to Leviton. It removes passwords, tokens, and emails from its logs, leaves out the ids of your account and residences, and doesn't save the auth token to disk.
 

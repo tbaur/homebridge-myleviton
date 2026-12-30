@@ -64,7 +64,7 @@ The `ws` library reports the failed handshake as an `error` event, and the plugi
 ### What the plugin does
 
 1. Logs the error once for each failed try
-2. Reconnects, and waits longer each time: 1s → 2s → 4s … up to **60s**. The wait only goes back to 1s when the server sends `ready`, or after 10 tries (see the next step). So if a server accepts the connection and then drops it, the wait keeps growing
+2. Reconnects, and waits longer each time: 1s → 2s → 4s … up to **60s**. The wait goes back to 1s when the server sends `ready`, after 10 tries (see the next step), or after a token refresh. If a server accepts the connection and then drops it before `ready`, the wait keeps growing
 3. After **10** quick tries, waits **60s** and then starts again at 1s. It never gives up
 4. Keeps **REST polling** (every **30s** by default), so HomeKit stays current while live updates are down
 5. Reads every device again as soon as the WebSocket is back, so changes made during the drop show up within seconds, not at the next poll. It reads them once more a minute later, because Leviton's answers can be behind a change
@@ -261,7 +261,7 @@ Before you open an issue, check these:
 3. **Impact:** are your devices really wrong or not responding, or do you only see lines in the log?
 4. **Logs:** for a WebSocket problem, include the error lines and the reconnect lines. For REST or diagnostics, try `loglevel: "debug"` first
 
-If a failure goes on, report it with your plugin version, Homebridge version, Node.js version, and OS, and a part of the log. Remove your email, password, and any tokens from the log first.
+If a failure goes on, report it with your plugin version, Homebridge version, Node.js version, and OS, and a part of the log. Take your email, your password, any tokens, and anything else that's private out of the log first. Paste only this plugin's lines, because Homebridge prints your HomeKit setup code when it starts.
 
 ---
 
