@@ -2,11 +2,10 @@
 
 [![Tests](https://github.com/tbaur/homebridge-myleviton/actions/workflows/test.yml/badge.svg)](https://github.com/tbaur/homebridge-myleviton/actions/workflows/test.yml)
 [![npm version](https://img.shields.io/npm/v/homebridge-myleviton?style=flat-square)](https://www.npmjs.com/package/homebridge-myleviton)
-[![npm downloads](https://img.shields.io/npm/dt/homebridge-myleviton?style=flat-square)](https://www.npmjs.com/package/homebridge-myleviton)
+[![npm downloads](https://img.shields.io/npm/dt/homebridge-myleviton?label=downloads&style=flat-square)](https://www.npmjs.com/package/homebridge-myleviton)
 [![Node.js](https://img.shields.io/badge/node-22%20%7C%7C%2024%20%7C%7C%2026-green)](https://nodejs.org)
 [![certified-by-homebridge](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/homebridge/plugins/latest/assets/badges/homebridge-myleviton.json&style=flat)](https://github.com/homebridge/plugins/wiki/Certified-by-Homebridge)
 [![Homebridge](https://img.shields.io/badge/homebridge-2.x-purple)](https://homebridge.io)
-[![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
 Control your **My Leviton Decora Smart** Wi-Fi devices with Apple HomeKit, through Homebridge.
 
