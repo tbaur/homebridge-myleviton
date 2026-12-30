@@ -1,13 +1,13 @@
 ---
 name: Bug Report
-about: Report a bug to help us improve
+about: Something doesn't work the way it should
 title: '[Bug] '
 labels: bug
 assignees: ''
 ---
 
 ## Description
-A clear description of what the bug is.
+What's going wrong?
 
 ## Environment
 
@@ -23,22 +23,23 @@ A clear description of what the bug is.
 3. 
 
 ## Expected Behavior
-What you expected to happen.
+What did you expect to happen?
 
 ## Actual Behavior
-What actually happened.
+What happened instead?
 
 ## Logs
+Please read the log before you paste it, and take out anything private, such as emails and tokens. It has the names of your devices in it.
 
 <details>
 <summary>Click to expand logs</summary>
 
 ```
-Paste relevant logs here (redact any sensitive info like emails/tokens)
+Paste the log here (take out private data, such as emails and tokens)
 ```
 
 </details>
 
 ## Additional Context
-Any other context about the problem.
+Anything else that could help.
 

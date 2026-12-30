@@ -1,27 +1,27 @@
 ## Description
 
-Brief description of the changes.
+In a few sentences: what did you change, and why?
 
 ## Type of Change
 
-- [ ] Bug fix (non-breaking change that fixes an issue)
-- [ ] New feature (non-breaking change that adds functionality)
-- [ ] Breaking change (fix or feature that would cause existing functionality to change)
+- [ ] Bug fix (fixes a problem without breaking anything)
+- [ ] New feature (adds something without breaking anything)
+- [ ] Breaking change (a fix or feature that changes how something works today)
 - [ ] Documentation update
 
 ## Testing
 
-- [ ] Tests added/updated
+- [ ] I added or updated tests
 - [ ] All tests pass (`npm test`)
 - [ ] Linting passes (`npm run lint`)
 
 ## Checklist
 
-- [ ] Code follows existing style
-- [ ] Self-reviewed the code
-- [ ] Added comments for complex logic
-- [ ] Updated documentation if needed
-- [ ] Rebuilt and committed `dist/` (if `src/` changed)
+- [ ] The code follows the existing style
+- [ ] I reviewed my own code
+- [ ] I added comments where the logic is complex
+- [ ] I updated the docs, if this change needs it
+- [ ] I rebuilt and committed `dist/` (if `src/` changed)
 
 ## Related Issues
 
@@ -29,5 +29,5 @@ Closes #
 
 ## Additional Notes
 
-Any additional information for reviewers.
+Anything else a reviewer should know.
 

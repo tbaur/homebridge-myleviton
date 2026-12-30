@@ -2,7 +2,7 @@
 
 *Last reviewed: 2026-09-12 (env password kept off `config.json`; JSON `"email"` redaction)*
 
-This document is a **point-in-time assessment** after a distinguished/principal-level code review. It reflects the current codebase, not a claim of zero defects.
+This page records what a distinguished/principal-level code review found at one **point in time**. It describes the code as it was then, and it doesn't claim that there are no defects.
 
 ---
 
@@ -10,15 +10,15 @@ This document is a **point-in-time assessment** after a distinguished/principal-
 
 | Area | Status | Notes |
 |------|--------|-------|
-| **Credential Handling** | ✅ | Passwords used only for login; optional `MYLEVITON_PASSWORD` env override is copied onto a resolved config object, not the Homebridge config, so a settings save cannot write it into `config.json` |
-| **Token Masking** | ✅ | `maskToken()` in logs; login debug redacts JSON `"email"` as well as `email=` forms |
-| **Error Sanitization** | ✅ | `sanitizeError()`, `sanitizeStackTrace()` in error JSON |
-| **Input Validation** | ✅ | Validators cover schema fields including connectivity/diagnostics options |
-| **HTTPS Only** | ✅ | All API calls to `https://my.leviton.com` |
-| **WebSocket Payload Validation** | ✅ | Inbound fields type-checked; parse failures log only the size of the frame |
-| **npm Audit / CI** | ✅ | `0 vulnerabilities`; audit job in CI |
+| **Credential Handling** | ✅ | The plugin only uses the password to sign in. If you set `MYLEVITON_PASSWORD`, the plugin puts it in its own copy of the config, not in the Homebridge config, so saving the settings can't write it into `config.json` |
+| **Token Masking** | ✅ | `maskToken()` masks tokens in the logs. The debug lines for sign-in hide JSON `"email"` values as well as `email=` ones |
+| **Error Sanitization** | ✅ | `sanitizeError()`, and `sanitizeStackTrace()` for errors written as JSON |
+| **Input Validation** | ✅ | The validators cover the fields in the schema, including the connectivity and diagnostics options |
+| **HTTPS Only** | ✅ | Every API call goes to `https://my.leviton.com` |
+| **WebSocket Payload Validation** | ✅ | The plugin checks the type of each field that comes in. If it can't parse a frame, it only logs the size of the frame |
+| **npm Audit / CI** | ✅ | `0 vulnerabilities`, and CI has an audit job |
 
-**Residual risk:** A password entered in the settings page is stored in plain text in `config.json` (documented). `MYLEVITON_PASSWORD` stays off that file. Host hardening still applies to whatever store you use.
+**Remaining risk:** Homebridge stores a password that you enter in the settings page in plain text in `config.json`, and the docs say so. `MYLEVITON_PASSWORD` stays out of that file. Wherever you keep the password, you still have to protect that machine.
 
 ---
 
@@ -26,15 +26,15 @@ This document is a **point-in-time assessment** after a distinguished/principal-
 
 | Area | Status | Notes |
 |------|--------|-------|
-| **Self-Healing Startup** | ✅ | Retries init indefinitely with capped exponential backoff (15s → 5min); self-recovers after long outages |
-| **Multi-Residence Discovery** | ✅ | Merges devices across all residential permissions |
-| **Token Lifecycle** | ✅ | Default TTL when API omits `ttl`; WS force-reconnect on refresh without a spurious offline flap |
-| **WebSocket Reconnect** | ✅ | Exponential backoff (reset only after `ready`) + long-tail retry after max attempts; silent sockets are closed after two missed ping cycles; polls all devices on every reconnect and once more a minute later, each until it works, so changes made during the drop are not missed |
-| **HomeKit Writes** | ✅ | Bounded at 8s (under HAP's 9s timeout) so HomeKit always gets the real result; failed writes trigger a device re-read |
-| **State Freshness** | ✅ | Home shows No Response instead of a state that Leviton has not reported in this run, or that neither the WebSocket nor a read has covered for about 4 minutes |
-| **Connectivity Sensor** | ✅ | Online when WS **or** recent REST poll succeeds; reports an outage that started before a restart |
-| **Polling** | ✅ | Reads each residence's device list on a fixed cadence, one request per residence (also a REST connectivity heartbeat) |
-| **Diagnostics Gating** | ✅ | Starts only after successful discovery |
+| **Self-Healing Startup** | ✅ | The plugin repeats a failed startup for as long as it takes, and waits longer each time (15s → 5min), so it recovers by itself after a long outage |
+| **Multi-Residence Discovery** | ✅ | Merges the devices of every account in the residential permissions. The plugin doesn't read a residence that's shared with you directly |
+| **Token Lifecycle** | ✅ | The plugin uses a default lifetime when the API leaves out `ttl`. After a token refresh, the WebSocket reconnects without reporting a false outage |
+| **WebSocket Reconnect** | ✅ | The plugin waits longer after each failed try (only `ready` or a full round of tries resets the wait), and never gives up. It closes a silent socket after two missed ping cycles. After every reconnect it polls all devices, and once more a minute later, each until it works, so it doesn't miss a change made during the drop |
+| **HomeKit Writes** | ✅ | A write ends within 8s (HAP's timeout is 9s), so HomeKit always gets the real result. After a failed write, the plugin reads the device again |
+| **State Freshness** | ✅ | Home shows No Response instead of a state that Leviton hasn't reported in this run, or one that neither the WebSocket nor a read has covered for about 4 minutes |
+| **Connectivity Sensor** | ✅ | Online when the WebSocket is connected **or** a recent REST poll worked. It also reports an outage that started before a restart |
+| **Polling** | ✅ | Reads each residence's device list at regular intervals, with one request per residence. This also shows whether REST can be reached |
+| **Diagnostics Gating** | ✅ | Diagnostics only start after discovery has succeeded |
 
 ---
 
@@ -42,10 +42,10 @@ This document is a **point-in-time assessment** after a distinguished/principal-
 
 | Area | Status | Notes |
 |------|--------|-------|
-| **TypeScript** | ✅ | Strict types; minimal HAP interfaces in `src/types/hap.ts` |
-| **Test Coverage** | ✅ | Coverage threshold enforced by `npm test`; coverage **includes `platform.ts`** |
-| **Model Registry** | ✅ | Single source of truth in `src/platform/device-models.ts` |
-| **Code Organization** | ⚠️ | `platform.ts` remains the largest module; further module extraction planned |
+| **TypeScript** | ✅ | Strict types, with minimal HAP interfaces in `src/types/hap.ts` |
+| **Test Coverage** | ✅ | `npm test` enforces a coverage threshold, and the coverage **includes `platform.ts`** |
+| **Model Registry** | ✅ | `src/platform/device-models.ts` is the one place that lists the models |
+| **Code Organization** | ⚠️ | `platform.ts` is still the largest module. The plan is to move more of it into separate modules |
 
 ---
 
@@ -53,9 +53,9 @@ This document is a **point-in-time assessment** after a distinguished/principal-
 
 | Area | Status | Notes |
 |------|--------|-------|
-| **Leveled / Structured Logs** | ✅ | Plain-text lines stay human-readable; structured JSON context is emitted only when `structuredLogs` is enabled |
-| **Diagnostics** | ✅ | A missing WebSocket does not report a false `webSocketDown`; health rollup documented |
-| **Config Schema ↔ Validators** | ✅ | `diagnosticsInterval` 1–29 raised to 30, as documented; deprecated `pollingInterval` in schema |
+| **Leveled / Structured Logs** | ✅ | Plain-text lines stay easy to read. The plugin only adds the structured JSON context when `structuredLogs` is on |
+| **Diagnostics** | ✅ | A missing WebSocket doesn't report a false `webSocketDown`, and the docs explain how the plugin works out its health |
+| **Config Schema ↔ Validators** | ✅ | A `diagnosticsInterval` of 1–29 becomes 30, as the docs say. The deprecated `pollingInterval` is in the schema |
 | **Status Endpoints** | ✅ | `client.getStatus()`, `ws.getStatus()` |
 | **Integration Smoke Tests** | ✅ | `tests/integration/smoke.test.ts` (no live API) |
 
@@ -65,10 +65,10 @@ This document is a **point-in-time assessment** after a distinguished/principal-
 
 | Category | Assessment |
 |----------|------------|
-| **Security** | Production-ready with documented config-password residual risk |
-| **Reliability** | Production-ready; edge cases addressed in 3.7.5 audit fixes |
-| **Maintainability** | Good; platform monolith is the main remaining refactor target |
-| **Serviceability** | Strong observability and aligned docs/validators |
+| **Security** | Ready for production. The remaining risk is the password in the config, and the docs explain it |
+| **Reliability** | Ready for production. The audit fixes in 3.7.5 took care of the edge cases |
+| **Maintainability** | Good. The main thing left to refactor is the large platform module |
+| **Serviceability** | Strong. The plugin is easy to observe, and the docs and validators agree |
 
 ### Overall: Production Ready ✅
 
@@ -83,4 +83,4 @@ Audit:       0 vulnerabilities (at last review)
 
 ## Review Methodology
 
-Principal engineering audit (2026-06-14) covered code quality, security, reliability, maintainability, serviceability, performance, and documentation sync. Findings were verified against source and addressed in the 3.7.5 release batch unless explicitly documented as residual above.
+The principal engineering audit of 2026-06-14 looked at code quality, security, reliability, maintainability, serviceability, performance, and whether the docs match the code. Every finding was checked against the source, and fixed in the 3.7.5 release batch unless this page lists it as a remaining risk.

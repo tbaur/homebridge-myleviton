@@ -1,6 +1,6 @@
 # Development Guide
 
-Developer documentation for homebridge-myleviton.
+This page is for people who want to change the code of homebridge-myleviton.
 
 ## Architecture Overview
 
@@ -85,7 +85,7 @@ homebridge-myleviton/
 
 ### src/platform.ts - Platform Plugin
 
-The main Homebridge platform implementation.
+This is the main part of the plugin, the Homebridge platform.
 
 **Key Class: `LevitonDecoraSmartPlatform`**
 
@@ -122,9 +122,14 @@ applyDeviceUpdate(payload, origin, reportedAt) // Apply a push or status read an
 isStaleStatus(deviceId, requestedAt, status) // Drop a status read older than the last push
 ```
 
-Change sources come from the fields of each WebSocket message. A cloud command has `client_id` (API clients only) and zeroed `dstStart`/`dstEnd`. A switch report has `rssi`, `chgReason`, or a non-zero `dstStart`, and often all three. `websocket.ts` passes on who sent the message (`sender`), the switch's `chgReason` (`changeReason`), and whether a `client_id` was present (`hasClientId`), never the `client_id` value. `lastUpdated` gives the delivery time. `classifyPush` in `platform.ts` turns these into a label. See "Change Log Lines" in `docs/README-DETAILED.md` for the labels.
+The plugin works out where a change came from by looking at the fields of each WebSocket message:
 
-**Device models** live in `src/platform/device-models.ts` (imported by the platform):
+- A cloud command has a `client_id` (only if an API client sent it), and its `dstStart`/`dstEnd` are zero.
+- A switch report has `rssi`, `chgReason`, or a non-zero `dstStart`, and often all three.
+
+`websocket.ts` passes on who sent the message (`sender`), the switch's `chgReason` (`changeReason`), and whether there was a `client_id` (`hasClientId`), but never the `client_id` value itself. `lastUpdated` gives the delivery time. `classifyPush` in `platform.ts` turns all of this into a label. See "Change Log Lines" in `docs/README-DETAILED.md` for the labels.
+
+The **device models** are in `src/platform/device-models.ts`, and the platform imports them:
 
 ```typescript
 // See device-models.ts — DIMMER_MODELS, OUTLET_MODELS, FAN_MODELS, etc.
@@ -132,40 +137,40 @@ Change sources come from the fields of each WebSocket message. A cloud command h
 
 ### src/api/client.ts - API Client
 
-Handles all communication with the Leviton cloud.
+Everything that goes to or comes from the Leviton cloud over REST goes through this client.
 
 **Key Class: `LevitonApiClient`**
 
 | Method | Purpose |
 |--------|---------|
-| `login(email, password)` | Authenticate and get token |
-| `getResidentialPermissions(personId, token)` | Get account permissions |
-| `getResidentialAccount(accountId, token)` | Get residence info |
-| `getDevices(residenceId, token)` | Fetch all devices |
-| `getDeviceStatus(deviceId, token)` | Get device state |
+| `login(email, password)` | Sign in and get a token |
+| `getResidentialPermissions(personId, token)` | Get the account permissions |
+| `getResidentialAccount(accountId, token)` | Get the residence info of an account |
+| `getDevices(residenceId, token)` | Get all devices of a residence |
+| `getDeviceStatus(deviceId, token)` | Get the state of a device |
 | `setDeviceState(deviceId, token, { power, brightness })` | Set power, level, or both in one request (used for HomeKit writes) |
-| `setPower(deviceId, token, power)` | Turn device on/off |
-| `setBrightness(deviceId, token, brightness)` | Set dimmer level |
+| `setPower(deviceId, token, power)` | Turn a device on or off |
+| `setBrightness(deviceId, token, brightness)` | Set the dimmer level |
 
 ### src/api/websocket.ts - WebSocket Client
 
-Real-time device updates with auto-reconnection.
+Gets live updates about devices, and reconnects by itself.
 
 **Key Class: `LevitonWebSocket`**
 
 | Method | Purpose |
 |--------|---------|
-| `connect()` | Establish WebSocket connection |
-| `close()` | Close connection |
-| `updateLoginResponse(loginResponse)` | Update auth after token refresh |
-| `forceReconnect()` | Close and reconnect (e.g. after token refresh) |
-| `pause()` | Close and stay disconnected until `forceReconnect()` (used while Leviton rejects the sign-in) |
-| `isConnected` | Whether the socket is open (getter); can be true before Leviton sends `ready` |
-| `getStatus()` | Connection state for diagnostics |
+| `connect()` | Open the WebSocket connection |
+| `close()` | Close the connection |
+| `updateLoginResponse(loginResponse)` | Use the new sign-in after a token refresh |
+| `forceReconnect()` | Close and reconnect (for example after a token refresh) |
+| `pause()` | Close and stay disconnected until `forceReconnect()` (used when Leviton doesn't accept the token and the next sign-in fails too) |
+| `isConnected` | Whether the socket is open (getter). It can be true before Leviton sends `ready` |
+| `getStatus()` | The connection state, for diagnostics |
 
 ### src/ - TypeScript Modules
 
-Reusable utility modules with full type safety.
+Modules that the rest of the code shares, all fully typed.
 
 **Error Hierarchy** (`src/errors/`):
 ```typescript
@@ -181,20 +186,20 @@ LevitonError (base)
 ```
 
 **API Components** (`src/api/`):
-- `client.ts` - HTTP client with retry, rate limiting, circuit breaker
-- `websocket.ts` - WebSocket with auto-reconnection
-- `rate-limiter.ts` - Token bucket algorithm
-- `circuit-breaker.ts` - Failure protection
-- `cache.ts` - TTL/LRU response cache
-- `request-queue.ts` - Shares one in-flight request among callers asking for the same resource
+- `client.ts` - HTTP client with retries, rate limiting, and a circuit breaker
+- `websocket.ts` - WebSocket that reconnects by itself
+- `rate-limiter.ts` - Limits how many writes go out per minute
+- `circuit-breaker.ts` - Keeps track of whether requests are failing
+- `cache.ts` - Response cache with TTL/LRU
+- `request-queue.ts` - Lets callers that ask for the same resource share one request that's already on its way
 
 **Diagnostics** (`src/diagnostics/`):
-- `collector.ts` - `DiagnosticsCollector`: opt-in (`diagnosticsInterval`) health heartbeats (per-interval deltas + gauges), cumulative boot/shutdown snapshots, p50/p95 API latency, and degraded/recovered health rollup. Logs/JSON only; never surfaced in HomeKit.
+- `collector.ts` - `DiagnosticsCollector`, which only reports something when you set `diagnosticsInterval`. It makes the regular health lines (deltas per interval, plus gauges), the start and stop lines with totals, and the p50/p95 API latency, and it decides whether health is degraded or has recovered. All of it only goes to the log, as text or JSON, and never to HomeKit.
 
 **Utilities** (`src/utils/`):
-- `validators.ts` - Input validation
-- `sanitizers.ts` - Security sanitization
-- `retry.ts` - Exponential backoff with jitter
+- `validators.ts` - Checks input
+- `sanitizers.ts` - Removes private data
+- `retry.ts` - Retries with exponential backoff and jitter
 - `logger.ts` - Structured logging
 
 ## Development Workflow
@@ -228,7 +233,7 @@ npm run typecheck     # Strict type check of src and tests
 
 ### Test Structure
 
-Tests are fully mocked - no real API calls:
+No test calls the real API. The unit tests use mocks, and the integration tests use a fake Leviton server on your own machine. This is a simplified version of `tests/setup.js`:
 
 ```javascript
 // tests/setup.js - Validates test environment
@@ -266,7 +271,7 @@ coverageThreshold: {
 
 ## Adding New Device Support
 
-The model lists live in `src/platform/device-models.ts`. A model that is in none of them is still exposed as a switch, and the plugin logs `Unknown device model '<model>' for <name>: treating it as a switch` at every startup.
+The model lists are in `src/platform/device-models.ts`. If a model is in none of them, the plugin still shows it as a switch, and logs `Unknown device model '<model>' for <name>: treating it as a switch` at every startup.
 
 1. **Add the model to the list for its type** in `src/platform/device-models.ts`:
 
@@ -281,9 +286,9 @@ export const OUTLET_MODELS = [..., 'NEW_MODEL']
 export const SWITCH_MODELS = [..., 'NEW_MODEL']
 ```
 
-Fans go in `FAN_MODELS` and motion sensor dimmers in `MOTION_DIMMER_MODELS`. A device with no on/off state, such as a button controller, goes in `CONTROLLER_MODELS`: the plugin discovers it but does not add it to HomeKit.
+Fans go in `FAN_MODELS`, and motion sensor dimmers in `MOTION_DIMMER_MODELS`. A device with no on/off state, such as a button controller, goes in `CONTROLLER_MODELS`. The plugin finds such a device but doesn't add it to HomeKit.
 
-2. **If the device needs a new service type**, add a setup method in `src/platform.ts`, modeled on `setupBasicService()`:
+2. **If the device needs a new service type**, add a setup method in `src/platform.ts`. Use `setupBasicService()` as the model:
 
 ```typescript
 private async setupNewService(accessory: PlatformAccessory, device: DeviceInfo, readStatus = true): Promise<void> {
@@ -306,9 +311,9 @@ private async setupNewService(accessory: PlatformAccessory, device: DeviceInfo, 
 }
 ```
 
-Add the new part to `StateField` and `noteStateReport()`, and the service to `attachCachedReadHandlers()` and `attachCachedWriteHandlers()`, which cover an accessory from the cache until discovery has run.
+Add the new part to `StateField` and `noteStateReport()`. Add the service to `attachCachedReadHandlers()` and `attachCachedWriteHandlers()`, which take care of an accessory from the cache until discovery has run.
 
-3. **Route the new service type** in `setupService()` in `src/platform.ts`. Also add it to `DeviceType` in `src/types/index.ts` and to `deviceTypeForModel()` in `src/platform/device-models.ts`, which diagnostics use to count devices by type.
+3. **Route the new service type** in `setupService()` in `src/platform.ts`. Also add it to `DeviceType` in `src/types/index.ts`, and to `deviceTypeForModel()` in `src/platform/device-models.ts`. The diagnostics use those to count devices by type.
 
 ```typescript
 } else if (NEW_DEVICE_MODELS.includes(model)) {
@@ -316,23 +321,24 @@ Add the new part to `StateField` and `noteStateReport()`, and the service to `at
 }
 ```
 
-4. **Update the tests** in `tests/unit/platform.test.ts`. The routing tests read the model lists from `device-models.ts`, so a new model in an existing list gets its routing test with no change. Update the expected list in the "Device model constants" tests. A new service type needs its own routing test.
+4. **Update the tests** in `tests/unit/platform.test.ts`. The routing tests read the model lists from `device-models.ts`, so you don't have to change them when you add a model to an existing list. Update the expected list in the "Device model constants" tests. A new service type needs its own routing test.
 
-5. **Update the documentation**:
-   - `README.md` supported devices table
-   - `docs/FEATURES.md` device list
-   - `docs/README-DETAILED.md` device tables
+5. **Update the docs**:
+   - The supported devices table in `README.md`
+   - The device list in `docs/FEATURES.md`
+   - The device tables in `docs/README-DETAILED.md`
 
-6. **Rebuild `dist/`**: run `npm run build` and commit the changed files under `dist/` in the same branch. The plugin runs from `dist/`, and CI fails when `dist/` does not match `src/` (see [RELEASING.md](RELEASING.md)).
+6. **Rebuild `dist/`**: run `npm run build`, and commit the changed files under `dist/` in the same branch. The plugin runs from `dist/`, and CI fails when `dist/` doesn't match `src/` (see [RELEASING.md](RELEASING.md)).
 
 ## Code Style
 
 ### ESLint Rules
 
-- `no-var` - Use `const`/`let`
-- `prefer-const` - Use `const` when not reassigned
-- `prefer-arrow-callback` - Arrow functions for callbacks
-- `no-unused-vars` - Prefix unused with `_`
+- `no-var`: use `const`/`let`
+- `prefer-const`: use `const` for a variable that you don't reassign
+- `no-unused-vars`: start the name of an unused variable with `_`
+
+ESLint doesn't check `prefer-arrow-callback`, but please use arrow functions for callbacks.
 
 ### Conventions
 
@@ -372,7 +378,7 @@ _privateMethod() {}
 
 ### Structured Logging
 
-For log aggregation tools:
+For log tools that read JSON:
 
 ```json
 {
@@ -380,7 +386,7 @@ For log aggregation tools:
 }
 ```
 
-Output format:
+A line then looks like this:
 ```json
 {"timestamp":"2026-01-01T12:00:00.000Z","level":"info","message":"..."}
 ```
@@ -389,19 +395,19 @@ Output format:
 
 | Issue | Debug Steps |
 |-------|-------------|
-| Devices not discovered | Check `loglevel: debug`, verify credentials |
-| WebSocket disconnects | Check network, review reconnection logs |
-| Rate limiting | Reduce polling, check for loops |
-| Circuit breaker open | API may be down, wait for reset |
+| Devices not discovered | Set `loglevel: debug`, and check the email and password |
+| WebSocket disconnects | Check the network, and look at the reconnect lines in the log |
+| Rate limiting | Look for a loop that sends too many writes, because the plugin's own limit only counts writes. If Leviton itself answers 429, poll less often |
+| Circuit breaker open | Leviton may be down. The plugin keeps sending requests, and the circuit breaker closes once they work again |
 
 ## Pre-Release Testing
 
 ### Fault run and shadow upgrade
 
-For a change to how the plugin handles cloud failures, or to its accessories, two tools in [probes/release](probes/README.md#release-tools) check the candidate on a real Homebridge before it ships:
+If you change how the plugin handles cloud failures, or change its accessories, two tools in [probes/release](probes/README.md#release-tools) check your version on a real Homebridge before it ships:
 
-- `npm run fault-run -- --duration 2h` runs Homebridge with the plugin against the fake Leviton server, with injected failures: 502 bursts, WebSocket drops and revoked tokens. It checks that HomeKit agrees with every switch after each quiet period, and that every write HomeKit reports as done reached the switch. Nothing leaves the machine.
-- `npm run shadow-upgrade` runs a throwaway Homebridge that is never paired, with the released version and then the candidate, against the real account. It checks that the upgrade keeps every accessory's UUID, name, category and services.
+- `npm run fault-run -- --duration 2h` runs Homebridge with the plugin against the fake Leviton server, and causes failures on purpose: bursts of 502s, WebSocket drops, and revoked tokens. It checks that HomeKit agrees with every switch after each quiet period, and that every write that HomeKit reports as done reached the switch. Nothing leaves the machine.
+- `npm run shadow-upgrade` runs a throwaway Homebridge that's never paired, first with the released version and then with yours, against the real account. It checks that the upgrade keeps the UUID, name, category, and services of every accessory.
 
 ### Probes
 
@@ -429,21 +435,21 @@ sudo npm install -g .
 
 ### Validation Checklist
 
-Before restart:
+Before you restart:
 ```bash
 # Backup config
 cp ~/.homebridge/config.json ~/.homebridge/config.json.backup
 ```
 
-After restart, verify:
+After you restart, check these:
 
 | Check | How |
 |-------|-----|
-| Plugin loads | Look for "MyLevitonDecoraSmart" in logs |
-| Devices discovered | Device names appear in logs |
-| Accessories persist | Same devices in Home app, same rooms |
-| Controls work | Toggle a light on/off |
-| WebSocket connects | "Socket" messages in debug logs |
+| The plugin loads | Look for "MyLevitonDecoraSmart" in the log |
+| The plugin found your devices | Their names appear in the log |
+| The accessories are still there | The Home app has the same devices in the same rooms |
+| The controls work | Turn a light on and off |
+| The WebSocket connects | There are "Socket" messages in the debug log |
 
 ### Rollback
 
@@ -459,21 +465,21 @@ sudo npm install -g homebridge-myleviton@3.0.0
 
 ### GitHub Actions
 
-`.github/workflows/test.yml` runs on push/PR (see the workflow for the current Node.js matrix):
-- TypeScript compilation, and a check that the committed `dist/` matches it
-- Linting (type-aware)
-- Strict type check of src, tests and probes (`npm run typecheck`)
-- Tests with coverage
-- Security audit
+`.github/workflows/test.yml` runs on every push to `main` and on every pull request (the workflow has the current list of Node.js versions):
+- Compiles the TypeScript, and checks that the committed `dist/` matches it
+- Runs the linter (type-aware)
+- Runs the strict type check of src, tests, and probes (`npm run typecheck`)
+- Runs the tests with coverage
+- Runs a security audit
 
 ### Release Process
 
-Releases are automated with release-please and published from CI. See [RELEASING.md](RELEASING.md).
+release-please makes the releases, and CI publishes them. See [RELEASING.md](RELEASING.md).
 
 ## Dependencies
 
 ### Runtime
-- `ws` - WebSocket client for real-time updates
+- `ws` - WebSocket client for live updates
 
 ### Development
 - `typescript` - TypeScript compiler

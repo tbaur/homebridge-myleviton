@@ -8,46 +8,46 @@
 [![Homebridge](https://img.shields.io/badge/homebridge-2.x-purple)](https://homebridge.io)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
-Control your **My Leviton Decora Smart** WiFi devices through Apple HomeKit using Homebridge.
+Control your **My Leviton Decora Smart** Wi-Fi devices with Apple HomeKit, through Homebridge.
 
 ## Features
 
 ### Device Control
-- **Automatic Discovery** — Instantly finds all devices from your My Leviton account
-- **Full Dimmer Support** — On/off and brightness control (1-100%)
-- **Fan Speed Control** — Continuous rotation speed via HomeKit slider (0–100%)
-- **Switches & Outlets** — On/off control for all switch and outlet types
-- **Motion Sensors** — D2MSD motion dimmers expose both dimmer and motion sensor
+- **Automatic Discovery:** finds the devices in your My Leviton account by itself
+- **Full Dimmer Support:** on, off, and brightness from 1 to 100%
+- **Fan Speed Control:** set the speed with the slider in HomeKit, from 0 to 100%
+- **Switches & Outlets:** on and off, for all switch and outlet types
+- **Motion Sensors:** a D2MSD motion dimmer shows up in HomeKit as both a dimmer and a motion sensor
 
 ### Reliability
-- **Real-Time Updates** — Instant state sync via WebSocket
-- **Automatic State Sync** — Re-reads every device's state as a safety net, in one request per home: every 30 seconds while the live connection is down, every 2 minutes while it is up, and every 90 seconds when it leaves a device out (also refreshes motion/occupancy)
-- **Automatic Retry** — Transient network and 5xx errors are retried with exponential backoff
-- **Self-Healing Startup** — Retries device discovery after a transient outage at boot, also when only part of your account loaded, instead of waiting for a restart
-- **Rate Limiting** — Prevents API throttling (300 requests/minute)
-- **Circuit Breaker** — Notices when Leviton requests start failing and logs it, and when they work again; requests keep going, because during a load balancer burst about half still succeed
-- **Auto-Reconnect** — Automatically recovers from connection issues, then re-reads device state to catch changes made while disconnected
-- **Bounded Writes** — HomeKit commands finish within 8 seconds with the real result, with up to 5 attempts in that time, each waiting up to 2.5 seconds; Home never shows a change that Leviton didn't confirm
-- **Account Isolation** — Each configured account has its own circuit breaker, rate limiter, and cache
-- **No Stale State** — Home shows No Response, not an old state, until Leviton has reported a device after a restart, and again once a device has had neither a live connection nor a working check for about 4 minutes. Rooms, scenes and automations stay as they are
-- **Token Auto-Refresh** — Refreshes tokens so you stay signed in
-- **Connectivity Sensor** *(optional)* — Exposes a HomeKit contact sensor that reports whether the plugin can reach the Leviton cloud, so you can alert or automate on outages
-- **Diagnostics** *(optional)* — Opt-in health/activity heartbeat, boot/shutdown snapshots, and degraded/recovered transitions logged to Homebridge (logs/JSON only, never in HomeKit)
-- **PagerDuty Signals** *(optional)* — Pages through [homebridge-pagerduty](https://github.com/tbaur/homebridge-pagerduty) when the Leviton cloud stays unreachable or Leviton rejects the sign-in. See [setup](docs/README-DETAILED.md#pagerduty-signals-optional)
+- **Real-Time Updates:** the plugin has a live connection (WebSocket) to Leviton, so Home shows a change right away
+- **Automatic State Sync:** as a safety net, the plugin also reads the state of every device again, motion and occupancy included, with one request per home. It does that every 30 seconds while the live connection is down, every 2 minutes while it's up, and every 90 seconds when the live connection leaves a device out
+- **Automatic Retry:** if a request fails because of a network problem or a 5xx error from Leviton, the plugin tries again, and waits longer each time
+- **Self-Healing Startup:** if Leviton can't be reached when Homebridge starts, or only part of your account loads, the plugin keeps trying until it works. You don't have to restart
+- **Rate Limiting:** the plugin sends at most 300 changes a minute, so that Leviton doesn't start refusing them
+- **Circuit Breaker:** the plugin logs when requests to Leviton start failing, and when they work again. It keeps sending requests in the meantime, because about half of them still succeed while Leviton's load balancer has a burst of failures
+- **Auto-Reconnect:** if the live connection drops, the plugin reconnects by itself, then reads every device again to catch what changed in the meantime
+- **Bounded Writes:** a change you make in HomeKit finishes within 8 seconds, with the real result. In that time, the plugin tries up to 5 times and waits up to 2.5 seconds for each answer. Home never shows a change that Leviton didn't confirm
+- **Account Isolation:** each account you configure has its own circuit breaker, rate limiter, and cache
+- **No Stale State:** after a restart, Home shows No Response for a device until Leviton has reported it, and not an old state. It shows No Response again once a device has had neither a live connection nor a working check for about 4 minutes. Your rooms, scenes, and automations stay as they are
+- **Token Auto-Refresh:** the plugin gets a new token before the old one expires, so you stay signed in
+- **Connectivity Sensor** *(optional)*: adds a HomeKit contact sensor that shows whether the plugin can reach the Leviton cloud, so you can set up an alert or an automation for outages
+- **Diagnostics** *(optional)*: logs a regular health line, a summary when the plugin starts and stops, and a warning when its health becomes degraded. This only goes to the log, as text or JSON, and never to HomeKit
+- **PagerDuty Signals** *(optional)*: pages you through [homebridge-pagerduty](https://github.com/tbaur/homebridge-pagerduty) when the Leviton cloud stays out of reach, or when Leviton rejects the sign-in. See [how to set it up](docs/README-DETAILED.md#pagerduty-signals-optional)
 
 ### Quality
-- **Tested** — Unit and integration tests, with coverage reported by `npm test` (includes `platform.ts`)
-- **Child Bridge Support** — Run as isolated bridge for maximum stability
-- **Flexible Logging** — Debug, info, warn, error levels + JSON structured logs
-- **No Analytics** — Zero tracking or data collection
-- **Well Documented** — Detailed docs for users and developers
+- **Tested:** there are unit and integration tests, and `npm test` reports the coverage, `platform.ts` included
+- **Child Bridge Support:** you can run the plugin in its own bridge, which is the most stable way
+- **Flexible Logging:** there are four levels (debug, info, warn, error), and JSON logs if you want them
+- **No Analytics:** the plugin doesn't track you or collect data
+- **Well Documented:** there are detailed docs for users and developers
 
 ## Quick Start
 
 ### 1. Install
 
 **Homebridge UI** (recommended):  
-Plugins → Search `homebridge-myleviton` → Install
+Open Plugins, search for `homebridge-myleviton`, and install it.
 
 **Command line:**
 ```bash
@@ -56,7 +56,7 @@ npm install -g homebridge-myleviton
 
 ### 2. Configure
 
-Add to your Homebridge config:
+Add this to your Homebridge config:
 
 ```json
 {
@@ -87,53 +87,57 @@ Your devices will appear in the Home app automatically.
 
 ## Configuration Options
 
-`name` is required and identifies this plugin instance in logs. The settings page fills in "My Leviton"; a hand-written `config.json` must include `name`, or the plugin does not start.
+`name` is required. It's the name you see in the Homebridge log. The settings page fills in "My Leviton". If you write `config.json` by hand, you have to include `name`, or the plugin doesn't start.
 
 | Option | Required | Description |
 |--------|:--------:|-------------|
-| `name` | ✓ | Plugin instance name shown in Homebridge logs |
-| `email` | ✓ | My Leviton account email |
-| `password` | ✓* | My Leviton account password. Leave empty if `MYLEVITON_PASSWORD` is set |
+| `name` | ✓ | The name you see in the Homebridge log |
+| `email` | ✓ | The email of your My Leviton account |
+| `password` | ✓* | The password of your My Leviton account. Leave it empty if `MYLEVITON_PASSWORD` is set |
 | `loglevel` | | `debug`, `info` (default), `warn`, `error` |
 | `pollInterval` | | Seconds between state checks while the live connection is down (default: 30) |
 | `connectedPollInterval` | | Seconds between state checks while the live connection is up (default: 120) |
-| `connectionTimeout` | | Timeout in ms for sign-in, reads and the WebSocket (default: 10000). HomeKit writes always wait up to 2.5 s per attempt |
-| `excludedModels` | | Device models to skip, e.g. `["DW15P"]` |
-| `excludedSerials` | | Device serials to skip |
-| `removeMissingDevices` | | Remove the HomeKit accessory of a device that left your My Leviton account, once it has been missing at two startups at least 24 hours apart (default: on). If more than 3 are due at one startup, none are removed and the log names them |
-| `structuredLogs` | | Output logs as JSON for log aggregation tools |
-| `connectivitySensor` | | Expose a HomeKit contact sensor for Leviton cloud reachability (default: off) |
-| `connectivitySensorName` | | Name for the connectivity sensor (default: "Leviton Cloud") |
-| `diagnosticsInterval` | | Seconds between diagnostics health heartbeats in the logs; `0` disables (default), else `30`–`3600` |
-| `pagerdutySignals` | | Send alert conditions to homebridge-pagerduty (default: off). See [PagerDuty Signals](docs/README-DETAILED.md#pagerduty-signals-optional) |
+| `connectionTimeout` | | How long to wait, in ms, for sign-in, reads, and the WebSocket (default: 10000). A change from HomeKit always waits up to 2.5 s per attempt |
+| `excludedModels` | | Device models to leave out of HomeKit, such as `["DW15P"]` |
+| `excludedSerials` | | Serial numbers of devices to leave out of HomeKit |
+| `removeMissingDevices` | | Removes the HomeKit accessory of a device that left your My Leviton account, once it's been missing at two startups at least 24 hours apart (default: on). If more than 3 are due at one startup, the plugin removes none of them and names them in the log |
+| `structuredLogs` | | Writes the log as JSON, for log tools |
+| `connectivitySensor` | | Adds a HomeKit contact sensor that shows whether the plugin can reach the Leviton cloud (default: off) |
+| `connectivitySensorName` | | The name of the connectivity sensor (default: "Leviton Cloud") |
+| `diagnosticsInterval` | | Seconds between health lines in the log. `0` turns them off (default). Otherwise use `30`–`3600` |
+| `pagerdutySignals` | | Sends alert conditions to homebridge-pagerduty (default: off). See [PagerDuty Signals](docs/README-DETAILED.md#pagerduty-signals-optional) |
 
-\* Leave the password field empty when `MYLEVITON_PASSWORD` is set. The environment variable is used in memory and is not written into `config.json`.
+\* Leave the password field empty when `MYLEVITON_PASSWORD` is set. The plugin only keeps that variable in memory and doesn't write it into `config.json`.
 
 ## Not Working?
 
-1. **Check credentials** — Must match the My Leviton app exactly
-2. **Check device status** — Devices must be online in My Leviton app
-3. **Enable debug logs** — Set `"loglevel": "debug"` and restart
-4. **Restart Homebridge** — Required after any config change
+1. **Check your email and password.** They have to match the ones in the My Leviton app exactly
+2. **Check the device.** It has to be online in the My Leviton app
+3. **Turn on debug logs.** Set `"loglevel": "debug"` and restart Homebridge
+4. **Restart Homebridge.** You have to do that after every change to the config
 
 ## Security
 
-Leviton's API has no OAuth or scoped tokens, so this plugin needs your **actual My Leviton account password**. Homebridge stores plugin config in plain text, which means a password entered in the settings page lives unencrypted in `config.json` on the Homebridge host — this is a Homebridge limitation, not something the plugin can encrypt away (the process needs the cleartext to log in).
+Leviton's API has no OAuth and no tokens with limited access, so this plugin needs your **actual My Leviton account password**. Homebridge stores plugin settings in plain text, so a password you enter in the settings page sits unencrypted in `config.json` on your Homebridge machine. That's a limitation of Homebridge. The plugin can't solve it with encryption, because it needs the real password to sign in.
 
-What this means for you:
+What you can do:
 
-- **Secure the Homebridge host.** Anyone who can read files on it can read a password stored in `config.json`. Use disk encryption and restrict OS accounts where practical.
-- **Prefer `MYLEVITON_PASSWORD`.** Set that environment variable and leave the password field empty. The plugin uses it in memory and does not copy it onto the Homebridge config object, so a later settings save cannot write it into `config.json`.
-- **Consider a dedicated Leviton account** for HomeKit so the bridge isn't holding your primary credentials.
-- **Scrub before sharing.** When posting logs or sharing backups, redact both `config.json` and `~/.homebridge/accessories/cachedAccessories`.
+- **Secure the Homebridge machine.** Anyone who can read its files can read a password in `config.json`. Where you can, use disk encryption and limit who has an account on it.
+- **Prefer `MYLEVITON_PASSWORD`.** Set that environment variable and leave the password field empty. The plugin keeps it in memory and doesn't copy it into the Homebridge config, so saving the settings later can't write it into `config.json`.
+- **Consider a separate Leviton account** for HomeKit, so that Homebridge doesn't hold the password of your main account.
+- **Remove private data before you share.** When you post a log or share a backup, take the private data out of both `config.json` and `~/.homebridge/accessories/cachedAccessories`.
 
-The plugin itself talks to Leviton over TLS only (`https`/`wss`), redacts passwords, tokens, and emails from its logs, leaves out the ids of your account and residences, and does not persist the auth token to disk. In the Homebridge accessory cache it keeps only each device's id, name, serial number, model, manufacturer and firmware version. Leviton's device record also holds your home's location, each switch's network addresses and its Matter setup codes; none of those are saved. Any that an older version saved are removed from the cache file at the next startup; Homebridge's backup copy of that file (`accessories/.cachedAccessories.bak`) still holds them until the startup after that, and backups made earlier keep them.
+The plugin always uses TLS (`https`/`wss`) when it talks to Leviton. It removes passwords, tokens, and emails from its logs, leaves out the ids of your account and residences, and doesn't save the auth token to disk.
+
+In the Homebridge accessory cache, the plugin only keeps each device's id, name, serial number, model, manufacturer, and firmware version. Leviton's device record also holds your home's location, each switch's network addresses, and its Matter setup codes. The plugin doesn't save any of those.
+
+If an older version saved some of them, the plugin removes them from the cache file at the next startup. Homebridge's backup copy of that file (`accessories/.cachedAccessories.bak`) still has them until the startup after that, and any backup you made earlier keeps them.
 
 ## Requirements
 
 - Homebridge 2.x
 - Node.js 22, 24, or 26
-- My Leviton account with registered devices
+- A My Leviton account with your devices in it
 
 ## More Info
 
